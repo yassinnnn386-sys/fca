@@ -1,19 +1,15 @@
-"use strict";
+﻿"use strict";
 
 /**
  * NEXCA E2EE Bridge — Signal Protocol + Noise WebSocket
  *
- * Wraps the `fb-messenger-e2ee` npm package (real dependency, not a bundled
- * vendor copy) and exposes it through NEXCA's own api.e2ee / connectE2EE /
- * listenE2EE surface, so the rest of fca-eryxenx and GoatBot never need to
- * know which E2EE engine is underneath.
+ * Wraps the vendored fb-messenger-e2ee (FME) engine (v0.1.12) and exposes it
+ * through NEXCA's api.e2ee / connectE2EE / listenE2EE surface.
  *
-
- * Full protocol stack:
- *   • @signalapp/libsignal-client — Signal Protocol (Double Ratchet)
- *   • Noise_XX_25519_AESGCM_SHA256 WebSocket handshake
- *   • WA-binary + Protobuf message encoding
- *   • ICDC device registration with Facebook
+ * Hard invariants:
+ *  - No second login/bootstrap: connects FME with a shimmed fcaApi (listenFca:false).
+ *  - One engine, one Noise socket, one device id by default (no native split).
+ *  - MQTT and E2EE lifecycles are independent (neither kills the other).
  */
 
 const path = require("path");
@@ -22,19 +18,14 @@ const nativeMediaBridge = require("./native/nativeMediaBridge");
 const { decodeIncomingMedia } = require("./mediaDecode");
 const localMediaServer = require("./localMediaServer");
 
-// Native media engine (image/video/audio send, reactions, unsend, markRead,
-// group receive) is ON by default — matches pre-1.0.7 behavior. Set
-// FCA_E2EE_NATIVE=0 to force it off (falls back to the legacy vendor engine)
-// if the native/vendored device-kick conflict described below becomes an
-// issue for your deployment.
-function _nativeMediaEnabled() {
-    return process.env.FCA_E2EE_NATIVE !== "0";
+function _nativeFallbackEnabled() {
+    // Default OFF. Opt-in only: using native alongside FME shares the same
+    // device id and can cause server-side device kicks / socket ping-pong.
+    return process.env.FCA_E2EE_NATIVE_FALLBACK === "1";
 }
 
 // Simple FIFO-bounded Map.set — evicts the oldest entry once maxSize is
-// exceeded, so long-lived per-message caches (media buffers, thread/sender
-// lookups) can't grow unbounded over a multi-hour/overnight process
-// lifetime and eventually get OOM-killed.
+// exceeded, so long-lived per-message caches can't grow unbounded.
 function boundedSet(map, key, value, maxSize) {
     if (map.size >= maxSize && !map.has(key)) {
         const oldestKey = map.keys().next().value;
@@ -46,17 +37,6 @@ function boundedSet(map, key, value, maxSize) {
 
 function loadFBClient() {
     try {
-        // Pre-compiled from HerokeyVN/FB-Messenger-E2EE (fb-messenger-e2ee).
-        // Compiled ahead of time (esbuild, CJS, node16 target) and committed
-        // directly here because:
-        //   1. fb-messenger-e2ee is NOT published on the npm registry — only
-        //      available as TypeScript source on GitHub.
-        //   2. Depending on it as a git/file dependency nested inside
-        //      fca-eryxenx (itself installed via `github:` in GoatBot-Pro)
-        //      is unreliable — npm does not consistently build nested
-        //      non-registry dependencies during a git-dependency install.
-        // Shipping plain compiled JS here means zero build step is needed
-        // at install time — just `require()`.
         return require("./vendor/fme/dist/index.cjs").FBClient;
     } catch (err) {
         throw new Error(
@@ -68,6 +48,39 @@ function loadFBClient() {
     }
 }
 
+function buildFcaApiShim(api, ctx) {
+    if (!api || typeof api !== "object") {
+        throw new Error("E2EE fcaApi shim missing required method: getCurrentUserID");
+    }
+    const required = ["getCurrentUserID", "getAppState"];
+    for (const name of required) {
+        if (typeof api[name] !== "function") {
+            throw new Error("E2EE fcaApi shim missing required method: " + name);
+        }
+    }
+    // httpGet/httpPost are used by FME gateway for ICDC; surface a clear error if missing.
+    for (const name of ["httpGet", "httpPost"]) {
+        if (typeof api[name] !== "function") {
+            throw new Error("E2EE fcaApi shim missing required method: " + name);
+        }
+    }
+    const shim = Object.create(api);
+    shim.getCurrentUserID = () => {
+        try { return api.getCurrentUserID(); } catch (_) { return ctx && ctx.userID; }
+    };
+    shim.getAppState = () => api.getAppState();
+    shim.getCtx = () => (typeof api.getCtx === "function" ? api.getCtx() : ctx);
+    shim.setOptions = (opts) => (typeof api.setOptions === "function" ? api.setOptions(opts) : undefined);
+    shim.listenMqtt = (...args) => (typeof api.listenMqtt === "function" ? api.listenMqtt(...args) : undefined);
+    shim.stopListenMqtt = (...args) => (typeof api.stopListenMqtt === "function" ? api.stopListenMqtt(...args) : undefined);
+    shim.onAppStateChange = (...args) => (typeof api.onAppStateChange === "function" ? api.onAppStateChange(...args) : undefined);
+    // Non-E2EE message methods may be called by gateway helpers; delegate when present.
+    for (const name of ["sendMessage", "sendTypingIndicator", "markAsRead", "setMessageReaction", "unsendMessage"]) {
+        if (typeof api[name] === "function") shim[name] = api[name].bind(api);
+    }
+    return shim;
+}
+
 class E2EEBridge {
     constructor(ctx, api, defaultFuncs) {
         this.ctx = ctx;
@@ -76,17 +89,16 @@ class E2EEBridge {
         this.client = null;
         this.connected = false;
         this._messageCallback = null;
+        this._connectPromise = null;
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // Setup
-    // ─────────────────────────────────────────────────────────────────────────
+    // ─── Setup ───────────────────────────────────────────────────────────
 
     async connect(deviceStorePath, userId) {
-        // Guard against concurrent/duplicate connect() calls (e.g. bot code
-        // calling api.connectE2EE() explicitly while auto-connect is also
-        // running) — without this, two parallel connects race and corrupt
-        // `this.client`, causing undefined responses downstream.
+        // Guard against concurrent/duplicate connect() calls.
+        if (this.ctx && (this.ctx._ending || this.ctx.loggedIn === false)) {
+            throw new Error("E2EE connect skipped: session is ending or logged out.");
+        }
         if (this._connectPromise) return this._connectPromise;
         if (this.connected) return Promise.resolve({ userId: this.ctx.userID });
 
@@ -108,7 +120,7 @@ class E2EEBridge {
             deviceStorePath = path.join(process.cwd(), ".nexca", "e2ee_device.json");
         }
 
-        // Auto-create parent directory — users don't need to create it manually
+        // Auto-create parent directory
         try {
             fs.mkdirSync(path.dirname(deviceStorePath), { recursive: true });
         } catch (_) {}
@@ -116,69 +128,25 @@ class E2EEBridge {
         logger.info("E2EE", "Device store: " + deviceStorePath);
 
         const FBClient = loadFBClient();
-
-        // Re-use the already-loaded session from NEXCA's cookie jar.
-        // fb-messenger-e2ee accepts an in-memory appState directly (array or
-        // cookie string) and does its own independent fca-unofficial login
-        // internally to derive the CAT/bootstrap material E2EE needs. This is
-        // the library's documented, supported flow — it runs alongside NEXCA's
-        // own MQTT session without conflict (separate login call, same cookies).
-        // ZAO_E2EE_APPSTATE_FALLBACK_V1
-        const appState = (() => {
-            const live = this.api.getAppState();
-            const hasEssentials = (list) => {
-                if (!Array.isArray(list)) return false;
-                const keys = new Set(list.map(c => String((c && (c.key || c.name)) || '').toLowerCase()).filter(Boolean));
-                return (keys.has('c_user') || keys.has('i_user')) && keys.has('xs');
-            };
-            if (hasEssentials(live)) return live;
-            try {
-                const fs2 = require("fs");
-                const p = require("path");
-                const disk = JSON.parse(fs2.readFileSync(p.join(process.cwd(), "appstate.json"), "utf8"));
-                if (hasEssentials(disk)) {
-                    logger.warn("E2EE", "Live getAppState() missing c_user/xs; falling back to appstate.json for E2EE bootstrap.");
-                    return disk;
-                }
-            } catch (_) {}
-            return live;
-        })();
+        const shim = buildFcaApiShim(this.api, this.ctx);
 
         this.client = new FBClient({
-            appState,
+            fcaApi: shim,
+            listenFca: false, // hard rule: never start a second FCA MQTT listener
             platform: "facebook",
         });
 
-        logger.info("E2EE", "Bootstrapping auth via fb-messenger-e2ee (appState login)...");
+        logger.info("E2EE", "Bootstrapping E2EE via existing FCA session (no second login)...");
         const connectResult = await this.client.connect();
-        // ZAO_CAT_DTSG_FIX_V2
-        // The inner client is plain fca-unofficial, which never sets
-        // api.fb_dtsg. Without a token the CAT GraphQL request is rejected with
-        // error 1357004 and E2EE never opens, so reuse the outer session's.
-        // NOTE: the api lives at client.controller.api, NOT client.api.
-        try {
-            const __zaoInner = this.client && this.client.controller && this.client.controller.api;
-            if (__zaoInner) {
-                let __zaoToken = this.ctx && this.ctx.fb_dtsg;
-                if (!__zaoToken && this.api && typeof this.api.refreshFb_dtsg === "function") {
-                    try {
-                        await this.api.refreshFb_dtsg();
-                        __zaoToken = this.ctx && this.ctx.fb_dtsg;
-                    } catch (_) { /* fall through to the bundle-level scrape */ }
-                }
-                if (__zaoToken) __zaoInner.fb_dtsg = __zaoToken;
-                if (this.ctx && this.ctx.jazoest) __zaoInner.jazoest = this.ctx.jazoest;
-            }
-        } catch (_) { /* non-fatal: the bundle-level fallback still applies */ }
-        const resolvedUserId = connectResult && connectResult.userId;
+        const resolvedUserId = (connectResult && connectResult.userId) || userId;
 
         logger.info("E2EE", "Opening Noise WebSocket (Signal Protocol)...");
         const _e2eeDevicePath = deviceStorePath;
-        const _e2eeUserId     = resolvedUserId || userId;
+        const _e2eeUserId = resolvedUserId || userId;
         await this.client.connectE2EE(_e2eeDevicePath, _e2eeUserId);
 
-        // Auto-reconnect the Noise WebSocket with serialized, unbounded backoff.
-        // ZAO_E2EE_RECONNECT_V2
+        // Independent auto-reconnect (serialized, capped backoff). Never couples to
+        // MQTT and never performs a second login.
         const _self = this;
         this._zaoReconnectTimer = null;
         this._zaoReconnectAttempt = 0;
@@ -187,9 +155,14 @@ class E2EEBridge {
 
         const scheduleReconnect = (delay) => {
             if (!_self.connected || _self._zaoReconnectTimer || _self._zaoReconnectInFlight) return;
+            if (_self.ctx && (_self.ctx._ending || _self.ctx.loggedIn === false)) return;
             _self._zaoReconnectTimer = setTimeout(async () => {
                 _self._zaoReconnectTimer = null;
                 if (!_self.connected || _self._zaoReconnectInFlight) return;
+                if (_self.ctx && (_self.ctx._ending || _self.ctx.loggedIn === false)) {
+                    _self.connected = false;
+                    return;
+                }
                 _self._zaoReconnectInFlight = true;
                 const attemptGeneration = _self._zaoReconnectGeneration;
                 try {
@@ -223,6 +196,7 @@ class E2EEBridge {
 
         this.client.onEvent("disconnected", function _onE2EEDisconnected() {
             if (!_self.connected) return; // intentional disconnect
+            if (_self.ctx && (_self.ctx._ending || _self.ctx.loggedIn === false)) return;
             logger.warn("E2EE", "Noise WebSocket disconnected; scheduling automatic recovery.");
             scheduleReconnect(5000);
         });
@@ -252,11 +226,6 @@ class E2EEBridge {
                 msg.senderId ||
                 (typeof msg.senderJid === "string" ? msg.senderJid.split(".")[0] : "");
 
-            // GoatBot (handlerEvents.js, threadsData, etc.) expects plain
-            // numeric threadIDs everywhere — DB lookups, isNaN() checks, etc.
-            // FME group threads arrive as "<id>@g.us" (WA-binary JID style),
-            // which breaks those checks and crashes handlerEvents.js. Strip
-            // any "@..." suffix so downstream code sees a plain numeric ID.
             function normalizeThreadId(id) {
                 if (typeof id !== "string") return id;
                 var at = id.indexOf("@");
@@ -264,11 +233,12 @@ class E2EEBridge {
             }
             const normalizedThreadId = normalizeThreadId(msg.threadId);
             this._knownE2EEThreads = this._knownE2EEThreads || new Set();
+            this._knownE2EEGroups = this._knownE2EEGroups || new Set();
             this._knownE2EEThreads.add(normalizedThreadId);
+            if (msg.isGroup || String(msg.threadId || "").endsWith("@g.us")) this._knownE2EEGroups.add(normalizedThreadId);
             if (msg.id) boundedSet(this._msgThreadMap, String(msg.id), normalizedThreadId, 500);
             if (msg.replyTo && msg.replyTo.messageId) boundedSet(this._msgThreadMap, String(msg.replyTo.messageId), normalizedThreadId, 500);
 
-            // Build mentions: vendor surfaces an array [{ id, text }] or object
             var mentions = {};
             if (Array.isArray(msg.mentions)) {
                 msg.mentions.forEach(function(m) {
@@ -306,17 +276,11 @@ class E2EEBridge {
                 args:        (msg.text || "").trim().split(/\s+/).filter(Boolean),
             };
 
-            // Populate ctx.threadTypes so that sendMessage.js can detect this
-            // as a DM and route attachments through OldMessage (not MQTT).
-            // E2EE DM messages arrive via the Noise WebSocket — not MQTT — so
-            // parseDelta never sees them and ctx.threadTypes stays empty unless
-            // we populate it here.
             if (!event.isGroup && normalizedThreadId) {
                 this.ctx.threadTypes = this.ctx.threadTypes || {};
                 this.ctx.threadTypes[String(normalizedThreadId)] = 'dm';
             }
 
-            // Eagerly resolve any E2EE media on this message itself.
             const ownMeta = this._mediaCache.get(String(msg.id));
             if (ownMeta) {
                 try {
@@ -335,7 +299,6 @@ class E2EEBridge {
                 }
             }
 
-            // Populate messageReply so reply handlers work the same as in MQTT
             if (isReply) {
                 const replyText = msg.replyTo.text || this._msgTextCache.get(String(msg.replyTo.messageId)) || "";
                 event.messageReply = {
@@ -350,8 +313,6 @@ class E2EEBridge {
                     attachments: []
                 };
 
-                // Resolve the ORIGINAL message's media (if any) from cache — this
-                // is what makes reply-based commands like imgur.js work in E2EE.
                 const repliedMeta = this._mediaCache.get(String(msg.replyTo.messageId));
                 if (repliedMeta) {
                     try {
@@ -374,8 +335,6 @@ class E2EEBridge {
             this._messageCallback(null, event);
         });
 
-        // Incoming E2EE reactions — needed for onReaction handlers (e.g. a
-        // reaction-triggered unsend feature) to fire in encrypted threads.
         this.client.onEvent("e2ee_reaction", (r) => {
             if (!this._messageCallback) return;
             const threadID = r.chatJid ? String(r.chatJid).split("@")[0].split(".")[0] : "";
@@ -391,133 +350,14 @@ class E2EEBridge {
             });
         });
 
-        // (Removed: catch-all debug event logger. It served its purpose while
-        // discovering the native engine's event shapes — message, typing,
-        // reaction, message_unsend, read_receipt, e2ee_receipt, presence are
-        // all known now. Leaving it running printed thousands of lines/hour
-        // for every typing indicator across all active threads, which added
-        // unnecessary CPU/memory overhead over a multi-hour uptime.)
-
-        // Surface connection errors so the bot log shows them.
-        // Silently ignore DuplicatedMessage errors — these are harmless replays on reconnect.
         this.client.onEvent("error", (err) => {
             if (err && (err.code === 1 || (err.message && err.message.includes("old counter")))) return;
             logger.error("E2EE", "E2EE error: " + (err && err.message ? err.message : String(err)));
         });
 
         this.connected = true;
-        logger.success("E2EE", "E2EE active — Signal Protocol / Noise WebSocket (vendored)");
-
-        // GROUP E2EE only: the vendor engine's own group Sender-Key decrypt
-        // has an unresolved bug (repeated "missing sender key state" /
-        // "ciphertext version too old" errors). The native mautrix-go engine
-        // decrypts these correctly, so group messages are received through it
-        // instead. DM receiving is untouched — it still goes exclusively
-        // through the vendor engine above, unchanged.
-        //
-        // IMPORTANT trade-off: the native engine and the vendored engine both
-        // register as the SAME E2EE device (same jidDevice). Facebook's server
-        // only allows ONE live E2EE socket per device, so when the native
-        // engine connects, the server kicks the vendored socket, and our
-        // reconnect then kicks the native one — an endless kick/ping-pong
-        // loop (a fresh Noise handshake every few seconds). Until the two
-        // engines can use distinct device ids, the native engine must stay
-        // OFF for the vendored socket to stay alive. Opt back in with
-        // FCA_E2EE_NATIVE=0 (group E2EE receive + native media sends) if you
-        // accept the resulting socket churn.
-        const _nativeEnabled = _nativeMediaEnabled();
-        if (!_nativeEnabled) {
-            logger.info("E2EE", "[native-group] native engine disabled (FCA_E2EE_NATIVE=0) — vendored socket kept exclusive to avoid server-side device kicks");
-        }
-        try {
-            if (!_nativeEnabled) throw { _skipNative: true };
-            this._seenGroupMsgIds = this._seenGroupMsgIds || new Set();
-            // Fire-and-forget: do NOT await this. The native client's own
-            // connect (ICDC device registration etc.) can be slow/unpredictable,
-            // and awaiting it here blocked the entire bot's startup ("ready")
-            // on it — group E2EE receiving now comes online a few seconds
-            // after the rest of the bot instead of gating it.
-            nativeMediaBridge.onNativeEvent(this.api.getAppState(), "e2eeMessage", (data) => {
-                try {
-                    if (!data || !data.chatJid || !String(data.chatJid).endsWith("@g.us")) return; // DMs stay on vendor path
-                    if (!data.id) return;
-                    if (this._seenGroupMsgIds.has(String(data.id))) return;
-                    this._seenGroupMsgIds.add(String(data.id));
-                    if (this._seenGroupMsgIds.size > 2000) {
-                        // simple cap so this never grows unbounded over a long-running process
-                        const it = this._seenGroupMsgIds.values();
-                        for (let i = 0; i < 500; i++) this._seenGroupMsgIds.delete(it.next().value);
-                    }
-
-                    const threadID = String(data.threadId || String(data.chatJid).split("@")[0]);
-                    const senderID = data.senderId || (data.senderJid ? String(data.senderJid).split(":")[0].split(".")[0] : "");
-
-                    this._msgThreadMap = this._msgThreadMap || new Map();
-                    this._msgTextCache = this._msgTextCache || new Map();
-                    this._senderJidMap = this._senderJidMap || new Map();
-                    this._knownE2EEThreads = this._knownE2EEThreads || new Set();
-                    this._knownE2EEGroups = this._knownE2EEGroups || new Set();
-                    boundedSet(this._msgThreadMap, String(data.id), threadID, 500);
-                    if (data.text) boundedSet(this._msgTextCache, String(data.id), String(data.text), 500);
-                    boundedSet(this._senderJidMap, String(data.id), data.senderJid || null, 500);
-                    this._knownE2EEThreads.add(threadID);
-                    this._knownE2EEGroups.add(threadID);
-
-                    const isReply = !!(data.replyTo && data.replyTo.messageId);
-                    if (isReply) boundedSet(this._msgThreadMap, String(data.replyTo.messageId), threadID, 500);
-
-                    const body = data.text || "";
-                    const event = {
-                        type: isReply ? "message_reply" : "message",
-                        senderID,
-                        threadID,
-                        messageID: String(data.id),
-                        body,
-                        args: body.trim().split(/\s+/).filter(Boolean),
-                        attachments: [], // native attachment mapping not wired yet — media in E2EE groups isn't resolved
-                        mentions: {},
-                        timestamp: data.timestampMs ? Number(data.timestampMs) : Date.now(),
-                        isGroup: true,
-                        isE2EE: true,
-                        participantIDs: []
-                    };
-
-                    if (isReply) {
-                        const replyText = this._msgTextCache.get(String(data.replyTo.messageId)) || "";
-                        event.messageReply = {
-                            messageID: data.replyTo.messageId,
-                            senderID: data.replyTo.senderId || "",
-                            threadID,
-                            body: replyText,
-                            args: replyText.trim().split(/\s+/).filter(Boolean),
-                            isE2EE: true,
-                            isGroup: true,
-                            mentions: {},
-                            attachments: []
-                        };
-                    }
-
-                    if (this._messageCallback) this._messageCallback(null, event);
-                } catch (err) {
-                    logger.error("E2EE", "[native-group] failed to process group message: " +
-                        (err && err.message ? err.message : String(err)));
-                }
-            }).then(() => {
-                logger.info("E2EE", "[native-group] listening for E2EE group messages via native engine");
-            }).catch((err) => {
-                logger.error("E2EE", "[native-group] failed to attach native message listener (non-fatal, DM unaffected): " +
-                    (err && err.message ? err.message : String(err)));
-            });
-        } catch (err) {
-            if (err && err._skipNative) {
-                // intentional — native engine disabled, see note above
-            } else {
-                logger.error("E2EE", "[native-group] failed to attach native message listener (non-fatal, DM unaffected): " +
-                    (err && err.message ? err.message : String(err)));
-            }
-        }
-
-        return this;
+        logger.success("E2EE", "E2EE active — single-engine (FME v0.1.12), no second login");
+        return { userId: resolvedUserId || userId };
     }
 
     ensureConnected() {
@@ -530,20 +370,8 @@ class E2EEBridge {
         return this.connected;
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // Send API  (all go through the Noise WebSocket)
-    // ─────────────────────────────────────────────────────────────────────────
+    // ─── Send API ────────────────────────────────────────────────────────
 
-    /**
-     * Send a message on an E2EE (or non-E2EE) thread.
-     *
-     * msg can be:
-     *   - string              → plain text
-     *   - { body, attachment} → text + one or more readable streams
-     *
-     * Attachments on E2EE threads are encrypted and sent via the Noise WebSocket.
-     * Attachments on non-E2EE threads fall back to api.sendMessage (NEXCA's own).
-     */
     async sendMessage(threadId, msg, replyToMessageId) {
         this.ensureConnected();
 
@@ -554,25 +382,6 @@ class E2EEBridge {
         this._msgTextCache = this._msgTextCache || new Map();
         this._knownE2EEGroups = this._knownE2EEGroups || new Set();
 
-        const isGroup = this._knownE2EEGroups.has(String(threadId));
-
-        if (!attachment && isGroup) {
-            if (!_nativeMediaEnabled()) {
-                // Native engine disabled (default) — it shares the same E2EE
-                // device id as the vendored socket and triggers server-side
-                // device kicks. Group E2EE text send unavailable in this mode.
-                throw new Error("E2EE group text send requires the native engine, which is disabled (FCA_E2EE_NATIVE=0) to protect the vendored socket from server-side device kicks.");
-            }
-            // Vendor's own group Sender-Key encryption is broken (see native-group
-            // listener above) — group text sends go through native instead.
-            const result = await nativeMediaBridge.sendGroupMessage(this.api.getAppState(), threadId, text, replyToMessageId);
-            if (result && result.messageId) {
-                boundedSet(this._msgThreadMap, String(result.messageId), threadId, 500);
-                if (text) boundedSet(this._msgTextCache, String(result.messageId), text, 500);
-            }
-            return result;
-        }
-
         if (!attachment) {
             const result = await this.client.sendMessage({ threadId, text, replyToMessageId });
             if (result && result.messageId) {
@@ -582,17 +391,6 @@ class E2EEBridge {
             return result;
         }
 
-        // Always use the vendor's Noise WebSocket path for attachments.
-        // The isE2EEThreadId() check was removed because:
-        //   1. It frequently returns false for valid E2EE DM thread IDs (user-id format),
-        //      which caused fallback to api.sendMessage → MQTT, where Facebook strips
-        //      attachment_fbids from the E2EE envelope → attachment silently dropped.
-        //   2. This method is only called when the thread is KNOWN to be an E2EE DM
-        //      (sendMessage.js routes here only when isSingleUser=true AND e2ee.isConnected()).
-        //   3. client.sendImage/sendVideo/sendAudio handle the JID conversion internally
-        //      (100055943906136 → 100055943906136.0@msgr) so the threadId format is fine.
-
-        // E2EE path: read stream(s) → Buffer, detect type, send via vendor
         const path = require("path");
         let mime;
         try { mime = require("mime"); } catch (_) {}
@@ -609,18 +407,15 @@ class E2EEBridge {
                 const sniffed = _sniffMime(data);
                 if (sniffed) {
                     mimeType = sniffed.mimeType;
-                    if (!fileName) fileName = `file.${sniffed.ext}`;
+                    if (!fileName) fileName = "file." + sniffed.ext;
                 } else {
                     fileName = fileName || "file.bin";
                     mimeType = mimeType || "application/octet-stream";
                 }
             } else if (mimeType.startsWith("image/") || mimeType.startsWith("video/") || mimeType.startsWith("audio/")) {
-                // File extension can lie about actual content (e.g. a JPEG saved
-                // with a .png name) — verify against the real bytes and correct
-                // mimeType if they disagree, since that also feeds dimension parsing.
                 const sniffed = _sniffMime(data);
                 if (sniffed && sniffed.mimeType !== mimeType) {
-                    logger.error("E2EE", `[media-mismatch] filename says ${mimeType} but content is actually ${sniffed.mimeType} (${fileName}) — using real content type`);
+                    logger.error("E2EE", "[media-mismatch] filename says " + mimeType + " but content is actually " + sniffed.mimeType + " (" + fileName + ") — using real content type");
                     mimeType = sniffed.mimeType;
                 }
             }
@@ -633,46 +428,34 @@ class E2EEBridge {
             else if (mimeType.startsWith("audio/")) mediaType = "audio";
             else mediaType = "document";
 
-            this._knownE2EEGroups = this._knownE2EEGroups || new Set();
-            const isGroupAttachment = this._knownE2EEGroups.has(String(threadId));
+            const input = { threadId, data, fileName, mimeType, caption: text || undefined, replyToMessageId,
+                width: dims ? dims.width : undefined, height: dims ? dims.height : undefined };
 
-            const appState = this.api.getAppState();
             let result;
             try {
-                if (!_nativeMediaEnabled()) {
-                    throw new Error("native engine disabled (FCA_E2EE_NATIVE=0) — see native-group note");
-                }
-                result = await nativeMediaBridge.sendMedia(appState, threadId, mediaType, data, mimeType, {
-                    caption: text || undefined,
-                    width: dims ? dims.width : undefined,
-                    height: dims ? dims.height : undefined,
-                    fileName,
-                    replyToId: replyToMessageId,
-                    isGroup: isGroupAttachment
-                });
-            } catch (nativeErr) {
-                if (isGroupAttachment) {
-                    // Vendor's own group Sender-Key encryption is confirmed broken
-                    // (see the native-group message listener above) — falling back
-                    // to it here would just fail the same way, so don't bother.
-                    logger.error("E2EE", "[native-media] group attachment send failed, no fallback available for groups: " +
-                        (nativeErr && nativeErr.message ? nativeErr.message : String(nativeErr)));
-                    throw nativeErr;
-                }
-                logger.error("E2EE", "[native-media] send failed, falling back to legacy vendor engine: " +
-                    (nativeErr && nativeErr.message ? nativeErr.message : String(nativeErr)));
-                const input = { threadId, data, fileName, mimeType, caption: text || undefined, replyToMessageId,
-                    width: dims ? dims.width : undefined, height: dims ? dims.height : undefined };
                 if (mediaType === "image") result = await this.client.sendImage(input);
                 else if (mediaType === "video") result = await this.client.sendVideo(input);
                 else if (mediaType === "audio") result = await this.client.sendAudio(input);
                 else result = await this.client.sendFile(input);
+            } catch (err) {
+                if (_nativeFallbackEnabled()) {
+                    logger.error("E2EE", "[native-fallback] FME media send failed, trying native fallback (device-kick risk): " + (err && err.message ? err.message : String(err)));
+                    const appState = this.api.getAppState();
+                    const isGroupAttachment = this._knownE2EEGroups.has(String(threadId));
+                    result = await nativeMediaBridge.sendMedia(appState, threadId, mediaType, data, mimeType, {
+                        caption: text || undefined,
+                        width: dims ? dims.width : undefined,
+                        height: dims ? dims.height : undefined,
+                        fileName,
+                        replyToId: replyToMessageId,
+                        isGroup: isGroupAttachment
+                    });
+                } else {
+                    throw err;
+                }
             }
             if (result && result.messageId) {
                 boundedSet(this._msgThreadMap, String(result.messageId), threadId, 500);
-                // Cache our own sent media so replies to it (e.g. "/imgur" replying
-                // to a /pp response) can be resolved without a CDN round-trip —
-                // we already have the plaintext bytes right here.
                 this._mediaCache = this._mediaCache || new Map();
                 boundedSet(this._mediaCache, String(result.messageId), {
                     kind: mediaType,
@@ -691,25 +474,19 @@ class E2EEBridge {
 
     /**
      * Downloads + decrypts an incoming E2EE media attachment and returns a
-     * short-lived local HTTP URL for it (so existing GoatBot commands that
-     * do axios.get(attachment.url) work unmodified).
+     * short-lived local HTTP URL for it.
      */
     async resolveAttachment(meta) {
         if (!meta) throw new Error("Invalid E2EE attachment metadata");
 
-        // Our own sent media — we already have the plaintext bytes.
         if (meta.localBuffer) {
             return localMediaServer.serveBuffer(meta.localBuffer, meta.mimeType);
         }
 
         if (!meta.directPath || !meta.mediaKey) throw new Error("Invalid E2EE attachment metadata");
 
-        // directPath from the message is host-relative (e.g. "/v/t800.../x.enc?...").
-        // The exact CDN host Messenger's own client resolves this against isn't
-        // captured anywhere in the decoded message — this default is a
-        // best-effort guess and can be overridden via env if it turns out wrong.
         const host = process.env.FB_E2EE_MEDIA_DOWNLOAD_HOST || "rupload.facebook.com";
-        const fullUrl = meta.directPath.startsWith("http") ? meta.directPath : `https://${host}${meta.directPath}`;
+        const fullUrl = meta.directPath.startsWith("http") ? meta.directPath : "https://" + host + meta.directPath;
 
         const result = await this.client.downloadMedia({
             directPath: fullUrl,
@@ -736,10 +513,10 @@ class E2EEBridge {
 
     async markRead(threadId, watermarkTs) {
         this.ensureConnected();
-        if (_nativeMediaEnabled())
-            return nativeMediaBridge.markRead(this.api.getAppState(), threadId, watermarkTs);
-        // Native disabled: read receipts aren't available through the vendored
-        // engine — treat as a no-op rather than waking the native engine.
+        if (typeof this.client.markAsRead === "function") {
+            return this.client.markAsRead({ threadId, watermarkTs });
+        }
+        // FME v0.1.12 may not expose markRead; no-op rather than invoking native.
         return undefined;
     }
 
@@ -754,19 +531,15 @@ class E2EEBridge {
     async sendReaction(threadId, messageId, reaction, senderJid) {
         this.ensureConnected();
         if (!senderJid) senderJid = this.getSenderJid(messageId);
-        this._knownE2EEGroups = this._knownE2EEGroups || new Set();
-        const isGroup = this._knownE2EEGroups.has(String(threadId));
         try {
-            if (!_nativeMediaEnabled())
-                throw new Error("native engine disabled (FCA_E2EE_NATIVE=0)");
-            return await nativeMediaBridge.sendReaction(this.api.getAppState(), threadId, messageId, senderJid, reaction, isGroup);
+            return await this.client.sendReaction({ threadId, messageId, reaction, senderJid });
         } catch (err) {
-            if (isGroup) {
-                logger.error("E2EE", "[native-media] group reaction failed, no fallback available for groups: " + (err && err.message ? err.message : String(err)));
-                throw err;
+            if (_nativeFallbackEnabled()) {
+                logger.error("E2EE", "[native-fallback] reaction failed, trying native (device-kick risk): " + (err && err.message ? err.message : String(err)));
+                const isGroup = this._knownE2EEGroups && this._knownE2EEGroups.has(String(threadId));
+                return nativeMediaBridge.sendReaction(this.api.getAppState(), threadId, messageId, senderJid, reaction, isGroup);
             }
-            logger.error("E2EE", "[native-media] reaction failed, falling back to legacy engine: " + (err && err.message ? err.message : String(err)));
-            return this.client.sendReaction({ threadId, messageId, reaction, senderJid });
+            throw err;
         }
     }
 
@@ -777,69 +550,51 @@ class E2EEBridge {
 
     async unsendMessage(messageId, threadId) {
         this.ensureConnected();
-        this._knownE2EEGroups = this._knownE2EEGroups || new Set();
-        const isGroup = this._knownE2EEGroups.has(String(threadId));
         try {
-            if (!_nativeMediaEnabled())
-                throw new Error("native engine disabled (FCA_E2EE_NATIVE=0)");
-            return await nativeMediaBridge.unsendMessage(this.api.getAppState(), threadId, messageId, isGroup);
+            return await this.client.unsendMessage({ messageId, threadId });
         } catch (err) {
-            if (isGroup) {
-                logger.error("E2EE", "[native-media] group unsend failed, no fallback available for groups: " + (err && err.message ? err.message : String(err)));
-                throw err;
+            if (_nativeFallbackEnabled()) {
+                logger.error("E2EE", "[native-fallback] unsend failed, trying native (device-kick risk): " + (err && err.message ? err.message : String(err)));
+                const isGroup = this._knownE2EEGroups && this._knownE2EEGroups.has(String(threadId));
+                return nativeMediaBridge.unsendMessage(this.api.getAppState(), threadId, messageId, isGroup);
             }
-            logger.error("E2EE", "[native-media] unsend failed, falling back to legacy engine: " + (err && err.message ? err.message : String(err)));
-            return this.client.unsendMessage({ messageId, threadId });
+            throw err;
         }
     }
 
     async editMessage(threadId, messageId, newText) {
         this.ensureConnected();
-        this._knownE2EEGroups = this._knownE2EEGroups || new Set();
-        const isGroup = this._knownE2EEGroups.has(String(threadId));
-        if (isGroup) {
-            if (!_nativeMediaEnabled())
-                throw new Error("E2EE group edit requires the native engine, which is disabled (FCA_E2EE_NATIVE=0).");
-            // Vendor's group Sender-Key encryption is broken, so route
-            // group edits through native (it doesn't need a chatJid — the
-            // messageId alone identifies which chat/message to edit).
-            try {
-                return await nativeMediaBridge.editMessage(this.api.getAppState(), messageId, newText);
-            } catch (err) {
-                logger.error("E2EE", "[native-media] group edit failed, no fallback available for groups: " + (err && err.message ? err.message : String(err)));
-                throw err;
+        try {
+            return await this.client.editMessage({ threadId, messageId, newText });
+        } catch (err) {
+            if (_nativeFallbackEnabled()) {
+                logger.error("E2EE", "[native-fallback] edit failed, trying native (device-kick risk): " + (err && err.message ? err.message : String(err)));
+                return nativeMediaBridge.editMessage(this.api.getAppState(), messageId, newText);
             }
+            throw err;
         }
-        return this.client.editMessage({ threadId, messageId, newText });
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // Receive API
-    // ─────────────────────────────────────────────────────────────────────────
+    // ─── Receive API ─────────────────────────────────────────────────────
 
     onMessage(callback) {
         this._messageCallback = callback;
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // Info / lifecycle
-    // ─────────────────────────────────────────────────────────────────────────
+    // ─── Info / lifecycle ────────────────────────────────────────────────
 
     getPublicKeys() {
         return {
-            info: "Keys managed by vendored E2EE engine (Signal Protocol / Noise handshake).",
+            info: "Keys managed by vendored FME engine (Signal Protocol / Noise handshake).",
             note: "Identity + device keys are stored in the device-store file. Do NOT delete it.",
         };
     }
 
     async disconnect() {
-                if (this._zaoReconnectTimer) { clearTimeout(this._zaoReconnectTimer); this._zaoReconnectTimer = null; }
-        if (this._zaoReconnectGeneration) { this._zaoReconnectGeneration += 1; }
-        if (this._e2eeReconnectTimer) { clearTimeout(this._e2eeReconnectTimer); this._e2eeReconnectTimer = null; }
-        if (this._e2eeStableTimer) { clearTimeout(this._e2eeStableTimer); this._e2eeStableTimer = null; }
-this.connected = false; // set first so the disconnect handler won't queue a reconnect
-        if (this._e2eeReconnectTimer) { clearTimeout(this._e2eeReconnectTimer); this._e2eeReconnectTimer = null; }
-        if (this._e2eeStableTimer) { clearTimeout(this._e2eeStableTimer); this._e2eeStableTimer = null; }
+        if (this._zaoReconnectTimer) { clearTimeout(this._zaoReconnectTimer); this._zaoReconnectTimer = null; }
+        if (this._zaoReconnectGeneration != null) { this._zaoReconnectGeneration += 1; }
+        this.connected = false; // set first so the disconnect handler won't queue a reconnect
+        this._connectPromise = null;
         if (this.client) {
             try { await this.client.disconnect(); } catch (_) {}
         }
@@ -853,26 +608,7 @@ module.exports = { E2EEBridge };
 // Private helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-// E2EE media send goes through: full buffer in memory → Signal Protocol
-// encryption (another same-size buffer) → base64-JSON serialization across
-// the native FFI boundary (~33% larger again) → a native-side copy. A single
-// large file can multiply to 3-4x its size in peak RAM within one send call,
-// which was enough to OOM-kill the whole process on a memory-constrained
-// container (observed: a 66MB video killed a bot with ~500MB-1GB available).
-//
-// 2026-08-20 fix: native/lib/index.mjs was actually serializing this Buffer
-// via `Array.from(data)` (one boxed JS number per byte) instead of the
-// intended base64 string — that's 4-8x larger than the buffer BEFORE
-// JSON.stringify even runs on top of it, not the ~33% this comment always
-// assumed. A 17.5MB video sent that way peaked heapTotal at ~568MB in under
-// 2s and crashed the whole process (all threads, not just the sender) with
-// "JavaScript heap out of memory". Fixed by switching every send*() in
-// native/lib/index.mjs to `data.toString("base64")`, matching what
-// setGroupPhoto()/downloadE2EEMedia() already did. Keep MAX_E2EE_ATTACHMENT_BYTES
-// here as a hard ceiling regardless — 20MB should be safe now, but there's no
-// reason to let it climb higher without also raising
-// NODE_OPTIONS=--max-old-space-size on Railway.
-const MAX_E2EE_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20MB hard ceiling — pair with NODE_OPTIONS=--max-old-space-size on Railway for extra headroom
+const MAX_E2EE_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20MB hard ceiling
 
 function _streamToBuffer(stream, maxBytes) {
     return new Promise(function (resolve, reject) {
@@ -885,7 +621,7 @@ function _streamToBuffer(stream, maxBytes) {
             if (maxBytes && total > maxBytes) {
                 aborted = true;
                 if (typeof stream.destroy === "function") stream.destroy();
-                reject(new Error(`Attachment too large (>${(maxBytes / 1024 / 1024).toFixed(0)}MB) — refusing to buffer it in memory for E2EE send to avoid crashing the process.`));
+                reject(new Error("Attachment too large (>" + (maxBytes / 1024 / 1024).toFixed(0) + "MB) — refusing to buffer it in memory for E2EE send."));
                 return;
             }
             chunks.push(c);
@@ -908,33 +644,16 @@ function _guessMime(fileName) {
     return map[ext] || "application/octet-stream";
 }
 
-// Detects file type from the actual downloaded bytes when no filename/extension
-// is available (e.g. axios/http response streams used by commands like sing.js
-// that download remote media — those streams have no .path, so the old code
-// always fell back to fileName=file.bin / mimeType=application/octet-stream,
-// which Messenger's E2EE client does not render as playable media/images).
 function _sniffMime(buf) {
     if (!buf || buf.length < 12) return null;
-
-    // MP3: 'ID3' tag, or frame sync (0xFF Ex/Fx)
     if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) return { mimeType: "audio/mpeg", ext: "mp3" };
     if (buf[0] === 0xFF && (buf[1] & 0xE0) === 0xE0) return { mimeType: "audio/mpeg", ext: "mp3" };
-
-    // WAV: 'RIFF'....'WAVE'
     if (buf.slice(0, 4).toString("ascii") === "RIFF" && buf.slice(8, 12).toString("ascii") === "WAVE")
         return { mimeType: "audio/wav", ext: "wav" };
-
-    // OGG: 'OggS'
     if (buf.slice(0, 4).toString("ascii") === "OggS") return { mimeType: "audio/ogg", ext: "ogg" };
-
-    // M4A/MP4 family: '....ftyp'
     if (buf.slice(4, 8).toString("ascii") === "ftyp") {
         var brand = buf.slice(8, 12).toString("ascii");
         if (brand.indexOf("M4A") !== -1) return { mimeType: "audio/mp4", ext: "m4a" };
-
-        // Brand alone is unreliable for audio-only files (common brands like
-        // "isom"/"mp42" are used for both). Scan for 'hdlr' boxes and check
-        // the handler type ('vide' = has a video track, 'soun' = audio only).
         var hasVideoTrack = false, hasAudioTrack = false;
         var idx = 0;
         while ((idx = buf.indexOf("hdlr", idx, "ascii")) !== -1) {
@@ -947,30 +666,16 @@ function _sniffMime(buf) {
         if (hasAudioTrack) return { mimeType: "audio/mp4", ext: "m4a" };
         return { mimeType: "video/mp4", ext: "mp4" };
     }
-
-    // PNG
     if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47)
         return { mimeType: "image/png", ext: "png" };
-
-    // JPEG
     if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return { mimeType: "image/jpeg", ext: "jpg" };
-
-    // GIF
     if (buf.slice(0, 3).toString("ascii") === "GIF") return { mimeType: "image/gif", ext: "gif" };
-
-    // WEBP: 'RIFF'....'WEBP'
     if (buf.slice(0, 4).toString("ascii") === "RIFF" && buf.slice(8, 12).toString("ascii") === "WEBP")
         return { mimeType: "image/webp", ext: "webp" };
-
-    // PDF
     if (buf.slice(0, 4).toString("ascii") === "%PDF") return { mimeType: "application/pdf", ext: "pdf" };
-
     return null;
 }
 
-// Parses width/height from raw image bytes (no external deps).
-// Needed because Messenger's E2EE ImageMessage/VideoMessage transport expects
-// dimension hints, and the vendored library previously never populated them.
 function _getImageDimensions(buf, mimeType) {
     try {
         if (mimeType === "image/png" && buf.length >= 24) {

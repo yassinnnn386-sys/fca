@@ -25,8 +25,8 @@ module.exports = function createListenMqtt(deps) {
         logger("mqtt reconnect already scheduled", "warn");
         return; // debounce
       }
-      if (ctx._ending) {
-        logger("mqtt reconnect skipped - ending", "warn");
+      if (ctx._ending || ctx.loggedIn === false) {
+        logger("mqtt reconnect skipped - ending/logged out", "warn");
         return;
       }
       // Exponential backoff (base → 60s) with jitter. A flat 2s retry turns a
@@ -39,7 +39,7 @@ module.exports = function createListenMqtt(deps) {
       logger(`mqtt will reconnect in ${ms}ms (attempt ${ctx._reconnectAttempts})`, "warn");
       ctx._reconnectTimer = setTimeout(() => {
         ctx._reconnectTimer = null;
-        if (!ctx._ending) {
+        if (!ctx._ending && ctx.loggedIn !== false) {
           listenMqtt(defaultFuncs, api, ctx, globalCallback);
         }
       }, ms);
@@ -129,6 +129,7 @@ module.exports = function createListenMqtt(deps) {
       }
 
       if (/Not logged in|Not logged in.|blocked the login|401|403/i.test(msg)) {
+        ctx.loggedIn = false;
         try {
           if (mqttClient && mqttClient.connected) {
             mqttClient.end(true);
@@ -251,6 +252,18 @@ module.exports = function createListenMqtt(deps) {
       ctx.lastMqttActivity = Date.now(); // packet-level liveness for the heartbeat
       try {
         let jsonMessage = Buffer.isBuffer(message) ? Buffer.from(message).toString() : message;
+        // Stale sync cursor: Facebook returns a plain-text control string instead
+        // of JSON. Reset sync state and force a fresh seqID/sync negotiation.
+        if (typeof jsonMessage === "string" && jsonMessage.indexOf("IRIS_CURSOR_LIMIT") !== -1) {
+          if (ctx._ending || ctx._cycling) return;
+          logger("mqtt IRIS_CURSOR_LIMIT received; resetting sync cursor and reconnecting for fresh seqID", "warn");
+          ctx.syncToken = undefined;
+          ctx.lastSeqId = null;
+          ctx.t_mqttCalled = false;
+          try { mqttClient.end(true); } catch (_) {}
+          if (typeof scheduleReconnect === "function") scheduleReconnect();
+          return;
+        }
         try {
           jsonMessage = JSON.parse(jsonMessage);
         } catch (parseErr) {
@@ -312,7 +325,7 @@ module.exports = function createListenMqtt(deps) {
         return;
       }
       logger("mqtt connection closed", "warn");
-      if (ctx.globalOptions.autoReconnect && !ctx._ending) {
+      if (ctx.globalOptions.autoReconnect && !ctx._ending && ctx.loggedIn !== false) {
         scheduleReconnect();
       }
     });
@@ -323,7 +336,7 @@ module.exports = function createListenMqtt(deps) {
         return;
       }
       logger("mqtt disconnected", "warn");
-      if (ctx.globalOptions.autoReconnect && !ctx._ending) {
+      if (ctx.globalOptions.autoReconnect && !ctx._ending && ctx.loggedIn !== false) {
         scheduleReconnect();
       }
     });

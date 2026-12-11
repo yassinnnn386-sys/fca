@@ -44,7 +44,12 @@ module.exports = function (defaultFuncs, api, ctx) {
         var cUser = cookieVal("c_user");
         var xs = cookieVal("xs");
         if (!cUser || !xs || cUser === "deleted" || xs === "deleted" || !/^\d+$/.test(cUser)) {
-            logger.warn("SessionGuard", "Skipped save — session looks logged out (c_user/xs missing or deleted).");
+            if (ctx && ctx.loggedIn !== false) {
+                ctx.loggedIn = false;
+                logger.error("SessionGuard", "Session appears logged out/checkpointed (c_user/xs missing or deleted). Marked ctx.loggedIn=false to stop reconnect churn.");
+            } else {
+                logger.warn("SessionGuard", "Skipped save - session looks logged out (c_user/xs missing or deleted).");
+            }
             return false;
         }
 
@@ -79,6 +84,10 @@ module.exports = function (defaultFuncs, api, ctx) {
 // Periodic save
         if (interval > 0) {
             intervalRef = setInterval(function () {
+                if (ctx && (ctx._ending || ctx.loggedIn === false)) {
+                    if (intervalRef) { try { clearInterval(intervalRef); } catch (_) {} intervalRef = null; }
+                    return;
+                }
                 logger.info("SessionGuard", "Periodic save...");
                 saveToDisk(appStatePath);
                 lastSave = Date.now();

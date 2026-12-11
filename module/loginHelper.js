@@ -1305,6 +1305,11 @@ function loginHelper(appState, Cookie, email, password, globalOptions, callback)
         }
         if (api.refreshFb_dtsg && !ctxMain._dtsgRefreshInterval) {
           ctxMain._dtsgRefreshInterval = setInterval(function () {
+            if (ctxMain._ending || ctxMain.loggedIn === false) {
+              try { clearInterval(ctxMain._dtsgRefreshInterval); } catch (_) {}
+              ctxMain._dtsgRefreshInterval = null;
+              return;
+            }
             api.refreshFb_dtsg().then(function () {
               logger("Successfully refreshed fb_dtsg");
             }).catch(function () {

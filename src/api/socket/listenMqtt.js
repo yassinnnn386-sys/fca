@@ -78,6 +78,7 @@ module.exports = function (defaultFuncs, api, ctx, opts) {
       return rawPost(...args).catch(err => {
         const msg = (err && err.error) || (err && err.message) || String(err || "");
         if (/Not logged in|blocked the login/i.test(msg)) {
+          ctx.loggedIn = false;
           emitAuth(
             ctx,
             api,
@@ -229,6 +230,10 @@ module.exports = function (defaultFuncs, api, ctx, opts) {
           ctx._scheduler.destroy();
         } catch (_) { }
         ctx._scheduler = undefined;
+      }
+      if (ctx._dtsgRefreshInterval) {
+        try { clearInterval(ctx._dtsgRefreshInterval); } catch (_) { }
+        ctx._dtsgRefreshInterval = null;
       }
       next && next();
     };

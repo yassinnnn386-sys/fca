@@ -35,8 +35,12 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
+// node_modules/tsup/assets/cjs_shims.js
+var getImportMetaUrl = () => typeof document === "undefined" ? new URL(`file:${__filename}`).href : document.currentScript && document.currentScript.tagName.toUpperCase() === "SCRIPT" ? document.currentScript.src : new URL("main.js", document.baseURI).href;
+var importMetaUrl = /* @__PURE__ */ getImportMetaUrl();
+
 // src/types/advanced-types.ts
-var import_node_events = require("node:events");
+var import_node_events = require("events");
 var TypedEventEmitter = class extends import_node_events.EventEmitter {
   on(event, listener) {
     return super.on(event, listener);
@@ -56,7 +60,8 @@ var TypedEventEmitter = class extends import_node_events.EventEmitter {
 };
 
 // src/controllers/client.controller.ts
-var import_node_crypto10 = require("node:crypto");
+var import_node_events5 = require("events");
+var import_node_crypto17 = require("crypto");
 
 // src/e2ee/transport/binary/tokens.ts
 var SingleByteTokens = [
@@ -315,7 +320,7 @@ DoubleByteTokens.forEach((dict, dictIdx) => {
 });
 
 // src/e2ee/transport/binary/decoder.ts
-var import_node_zlib = require("node:zlib");
+var import_node_zlib = require("zlib");
 var BinaryDecoder = class {
   data;
   index = 0;
@@ -613,6 +618,11 @@ function encodePresenceAvailable(passive) {
   if (passive !== void 0) attrs.passive = passive;
   return marshal(encodeNode("presence", attrs));
 }
+function encodeChatState(fromJid, toJid, state) {
+  return marshal(encodeNode("chatstate", { from: fromJid, to: toJid }, [
+    encodeNode(state, {})
+  ]));
+}
 function encodePrimingNode(sessionId) {
   const unifiedSession = encodeNode("unified_session", { id: sessionId });
   const offlineNode = encodeNode("offline", {});
@@ -671,13 +681,1062 @@ function encodePreKeyNode(pk, tag) {
   return encodeNode(tag, {}, children);
 }
 
+// src/actions/messaging/send-e2ee-text.action.ts
+var import_node_crypto2 = require("crypto");
+
+// src/e2ee/application/fanout-planner.ts
+var import_node_crypto = require("crypto");
+function parseMessengerJid(jid) {
+  const [userPart = jid, server = ""] = jid.split("@");
+  const colonIdx = userPart.indexOf(":");
+  const dotIdx = userPart.indexOf(".");
+  const userEnd = dotIdx !== -1 ? dotIdx : colonIdx !== -1 ? colonIdx : userPart.length;
+  const user = userPart.slice(0, userEnd) || userPart;
+  const rawDevice = colonIdx !== -1 ? userPart.slice(colonIdx + 1) : dotIdx !== -1 ? userPart.slice(dotIdx + 1) : "0";
+  return { user, device: Number(rawDevice) || 0, server };
+}
+function toBareMessengerJid(jid) {
+  const parsed = parseMessengerJid(jid);
+  return parsed.server === "msgr" ? `${parsed.user}.0@msgr` : jid;
+}
+function normalizeDMThreadToJid(threadId) {
+  const jid = threadId.includes("@") ? threadId : threadId.includes(".") || threadId.includes(":") ? `${threadId}@msgr` : `${threadId}.0@msgr`;
+  return toBareMessengerJid(jid);
+}
+function sameMessengerUser(a, b) {
+  const pa = parseMessengerJid(a);
+  const pb = parseMessengerJid(b);
+  return pa.server === "msgr" && pb.server === "msgr" && pa.user === pb.user;
+}
+function sameMessengerDevice(a, b) {
+  const pa = parseMessengerJid(a);
+  const pb = parseMessengerJid(b);
+  return pa.server === "msgr" && pb.server === "msgr" && pa.user === pb.user && pa.device === pb.device;
+}
+function uniqueJids(jids) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const jid of jids) {
+    if (!jid) continue;
+    const parsed = parseMessengerJid(jid);
+    const key = parsed.server === "msgr" ? `${parsed.user}:${parsed.device}@${parsed.server}` : jid;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(jid);
+  }
+  return out;
+}
+function toADString(jid) {
+  const [userPart = "", server = ""] = jid.split("@");
+  if (server === "msgr") {
+    const parsed = parseMessengerJid(jid);
+    if (!parsed.user) return jid;
+    return `${parsed.user}.0:${parsed.device}@${server}`;
+  }
+  const [userAndAgent = "", devicePart = ""] = userPart.split(":");
+  const [user = "", rawAgentPart = ""] = userAndAgent.split(".");
+  const rawAgent = rawAgentPart ? Number(rawAgentPart) : 0;
+  const device = devicePart ? Number(devicePart) : 0;
+  if (!user) return jid;
+  return `${user}.${rawAgent}:${device}@${server}`;
+}
+function buildParticipantListHash(participants) {
+  const sorted = [...participants].map((jid) => toADString(jid)).sort();
+  const hash = (0, import_node_crypto.createHash)("sha256").update(sorted.join("")).digest();
+  return `2:${hash.subarray(0, 6).toString("base64").replace(/=+$/, "")}`;
+}
+
+// src/utils/fca-utils.ts
+function str(v) {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
+  return "";
+}
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+function now() {
+  return Date.now();
+}
+
+// src/utils/logger.ts
+var isDebug = !!process.env.DEBUG || process.env.NODE_ENV === "development";
+var logger = {
+  info: (...args) => {
+    if (isDebug) {
+      console.log(...args);
+    }
+  },
+  debug: (...args) => {
+    if (isDebug) {
+      console.log(...args);
+    }
+  },
+  warn: (...args) => {
+    console.warn(...args);
+  },
+  error: (...args) => {
+    console.error(...args);
+  }
+};
+
+// src/actions/messaging/send-e2ee-text.action.ts
+async function sendE2EETextAction(ctx, threadId, text, replyToMessageId, replyToSenderJid) {
+  const e2eeSocket = ctx.requireE2EESocket();
+  const e2eeClient = ctx.e2eeService.getClient();
+  const selfJid = ctx.getSelfE2EEJid();
+  const toJid = normalizeDMThreadToJid(threadId);
+  const messageId = String(BigInt(Math.floor(Math.random() * 1e15)));
+  const result = await e2eeClient.buildDMTextFanoutPayloads({
+    toJid,
+    selfJid,
+    text,
+    isGroup: false,
+    replyToId: replyToMessageId,
+    // For DM: participant = sender of original msg. If caller knows who sent it, use that;
+    // otherwise fall back to the peer's JID (correct for messages they sent to us).
+    replyToSenderJid: replyToMessageId ? replyToSenderJid ?? toJid : void 0
+  });
+  const participantNodes = [];
+  const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
+  if (deviceJids.length === 0) {
+    logger.warn("sendE2EETextAction", `No E2EE devices discovered for ${toJid}; sending empty participant list`);
+  }
+  for (const deviceJid of deviceJids) {
+    if (sameMessengerDevice(deviceJid, selfJid)) continue;
+    try {
+      if (!await e2eeClient.hasSession(deviceJid)) {
+        logger.info("sendE2EETextAction", `Establishing new session with ${deviceJid}`);
+        const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+        await e2eeClient.establishSession(deviceJid, bundle);
+      }
+      const payload = sameMessengerUser(deviceJid, selfJid) ? result.selfDevicePayload : result.devicePayload;
+      const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+      participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+        encodeNode("enc", { v: "3", type: encrypted.type }, encrypted.ciphertext)
+      ]));
+    } catch (err) {
+      logger.error("sendE2EETextAction", `Failed to encrypt DM fanout to ${deviceJid}:`, err);
+    }
+  }
+  const msgNode = encodeNode("message", { to: toJid, type: "text", id: messageId }, [
+    encodeNode("participants", {}, participantNodes),
+    encodeNode("franking", {}, [
+      encodeNode("franking_tag", {}, result.frankingTag)
+    ]),
+    encodeNode("trace", {}, [
+      encodeNode("request_id", {}, Buffer.from((0, import_node_crypto2.randomUUID)().replace(/-/g, ""), "hex"))
+    ])
+  ]);
+  await e2eeSocket.sendFrame(marshal(msgNode));
+  ctx.outgoingE2EECache.remember({
+    kind: "dm",
+    chatJid: toJid,
+    messageId,
+    messageType: "text",
+    messageApp: result.messageApp,
+    frankingTag: result.frankingTag,
+    createdAtMs: now()
+  });
+  logger.info("sendE2EETextAction", `E2EE DM message sent to ${toJid} with ${participantNodes.length} devices`);
+  return messageId;
+}
+
+// src/actions/messaging/send-e2ee-group.action.ts
+var import_node_crypto3 = require("crypto");
+async function sendE2EEGroupTextAction(ctx, groupJid, text, replyToMessageId, replyToSenderJid) {
+  const e2eeSocket = ctx.requireE2EESocket();
+  const e2eeClient = ctx.e2eeService.getClient();
+  const selfJid = ctx.getSelfE2EEJid();
+  logger.debug("sendE2EEGroupTextAction", `Fetching participants for group: ${groupJid}`);
+  const memberJids = await ctx.e2eeHandler.getGroupParticipants(groupJid);
+  const deviceUsers = uniqueJids([...memberJids, toBareMessengerJid(selfJid)]);
+  logger.debug("sendE2EEGroupTextAction", `Fetching devices for ${deviceUsers.length} members`);
+  const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList(deviceUsers)).filter((jid) => !sameMessengerDevice(jid, selfJid));
+  const messageId = String(BigInt(Math.floor(Math.random() * 1e15)));
+  const result = await e2eeClient.encryptGroupText(
+    groupJid,
+    selfJid,
+    text,
+    messageId,
+    replyToMessageId,
+    replyToSenderJid
+  );
+  const participantNodes = [];
+  for (const deviceJid of deviceJids) {
+    try {
+      if (!await e2eeClient.hasSession(deviceJid)) {
+        logger.info("sendE2EEGroupTextAction", `Establishing new session with ${deviceJid}`);
+        const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+        await e2eeClient.establishSession(deviceJid, bundle);
+      }
+      const payload = sameMessengerUser(deviceJid, selfJid) ? result.selfDevicePayload : result.devicePayload;
+      const skdmEnc = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+      participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+        encodeNode("enc", { v: "3", type: skdmEnc.type }, skdmEnc.ciphertext)
+      ]));
+    } catch (err) {
+      logger.error("sendE2EEGroupTextAction", `Failed to distribute SKDM to ${deviceJid}:`, err);
+    }
+  }
+  const phash = buildParticipantListHash(deviceJids);
+  const participantsNode = encodeNode("participants", {}, participantNodes);
+  const frankingNode = encodeNode("franking", {}, [
+    encodeNode("franking_tag", {}, result.frankingTag)
+  ]);
+  const traceNode = encodeNode("trace", {}, [
+    encodeNode("request_id", {}, Buffer.from((0, import_node_crypto3.randomUUID)().replace(/-/g, ""), "hex"))
+  ]);
+  const skmsgNode = encodeNode("enc", { v: "3", type: "skmsg" }, result.groupCiphertext);
+  const msgNode = encodeNode("message", { to: groupJid, type: "text", id: messageId, phash }, [
+    participantsNode,
+    frankingNode,
+    traceNode,
+    skmsgNode
+  ]);
+  await e2eeSocket.sendFrame(marshal(msgNode));
+  ctx.outgoingE2EECache.remember({
+    kind: "group",
+    chatJid: groupJid,
+    messageId,
+    messageType: "text",
+    messageApp: result.messageApp,
+    frankingTag: result.frankingTag,
+    createdAtMs: now()
+  });
+  logger.info("sendE2EEGroupTextAction", `E2EE Group message sent to ${groupJid} with ${participantNodes.length} devices`);
+  return messageId;
+}
+
+// src/actions/messaging/send-message.action.ts
+async function sendMessageAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const isGroup = input.threadId.includes("@g.us") || input.threadId.includes(".g.");
+  let isE2EEConnected = true;
+  try {
+    ctx.requireE2EESocket();
+  } catch {
+    isE2EEConnected = false;
+  }
+  if (isE2EEConnected && isE2EE) {
+    let messageId;
+    if (isGroup) {
+      messageId = await sendE2EEGroupTextAction(
+        ctx,
+        input.threadId,
+        input.text,
+        input.replyToMessageId,
+        input.replyToSenderJid
+      );
+    } else {
+      messageId = await sendE2EETextAction(
+        ctx,
+        input.threadId,
+        input.text,
+        input.replyToMessageId,
+        input.replyToSenderJid
+      );
+    }
+    return { messageId, timestampMs: now() };
+  }
+  return ctx.messagingService.sendText(ctx.requireApi(), input);
+}
+
+// src/actions/messaging/send-e2ee-revoke.action.ts
+var import_node_crypto4 = require("crypto");
+async function sendE2EERevokeAction(ctx, threadId, messageId, fromMe) {
+  const e2eeSocket = ctx.requireE2EESocket();
+  const e2eeClient = ctx.e2eeService.getClient();
+  const selfJid = ctx.getSelfE2EEJid();
+  const isGroup = threadId.includes("@g.us") || threadId.includes(".g.");
+  const editAttr = fromMe ? "7" : "8";
+  const toJid = isGroup ? threadId : normalizeDMThreadToJid(threadId);
+  const consumerApp = e2eeClient.buildRevokeMessage(messageId, { fromMe, remoteJid: toJid });
+  const { messageApp, frankingTag } = e2eeClient.buildMessageApplication(consumerApp);
+  const newMessageId = String(BigInt(Math.floor(Math.random() * 1e15)));
+  if (isGroup) {
+    const memberJids = await ctx.e2eeHandler.getGroupParticipants(threadId);
+    const deviceUsers = uniqueJids([...memberJids, toBareMessengerJid(selfJid)]);
+    const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList(deviceUsers)).filter((jid) => !sameMessengerDevice(jid, selfJid));
+    const groupResult = await e2eeClient.encryptGroupMessageApplication(
+      threadId,
+      selfJid,
+      messageApp,
+      newMessageId
+    );
+    const participantNodes = [];
+    for (const deviceJid of deviceJids) {
+      try {
+        if (!await e2eeClient.hasSession(deviceJid)) {
+          const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+          await e2eeClient.establishSession(deviceJid, bundle);
+        }
+        const payload = sameMessengerUser(deviceJid, selfJid) ? groupResult.selfDevicePayload : groupResult.devicePayload;
+        const skdmEnc = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+        participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+          encodeNode("enc", { v: "3", type: skdmEnc.type }, skdmEnc.ciphertext)
+        ]));
+      } catch (err) {
+        logger.error("sendE2EERevokeAction", `Failed to distribute revoke SKDM to ${deviceJid}:`, err);
+      }
+    }
+    const phash = buildParticipantListHash(deviceJids);
+    const msgNode = encodeNode("message", { to: threadId, type: "text", id: newMessageId, phash, edit: editAttr }, [
+      encodeNode("participants", {}, participantNodes),
+      encodeNode("franking", {}, [encodeNode("franking_tag", {}, frankingTag)]),
+      encodeNode("trace", {}, [encodeNode("request_id", {}, Buffer.from((0, import_node_crypto4.randomUUID)().replace(/-/g, ""), "hex"))]),
+      encodeNode("enc", { v: "3", type: "skmsg", "decrypt-fail": "hide" }, groupResult.groupCiphertext)
+    ]);
+    await e2eeSocket.sendFrame(marshal(msgNode));
+    logger.info("sendE2EERevokeAction", `E2EE group revoke sent for message ${messageId} in ${threadId}`);
+  } else {
+    const devicePayload = e2eeClient.buildMessageTransport({ messageApp });
+    const selfDevicePayload = e2eeClient.buildMessageTransport({
+      messageApp,
+      dsm: { destinationJid: toJid, phash: "" }
+    });
+    const participantNodes = [];
+    const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
+    for (const deviceJid of deviceJids) {
+      if (sameMessengerDevice(deviceJid, selfJid)) continue;
+      try {
+        if (!await e2eeClient.hasSession(deviceJid)) {
+          const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+          await e2eeClient.establishSession(deviceJid, bundle);
+        }
+        const payload = sameMessengerUser(deviceJid, selfJid) ? selfDevicePayload : devicePayload;
+        const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+        participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+          encodeNode("enc", { v: "3", type: encrypted.type, "decrypt-fail": "hide" }, encrypted.ciphertext)
+        ]));
+      } catch (err) {
+        logger.error("sendE2EERevokeAction", `Failed to encrypt revoke to ${deviceJid}:`, err);
+      }
+    }
+    const msgNode = encodeNode("message", { to: toJid, type: "text", id: newMessageId, edit: editAttr }, [
+      encodeNode("participants", {}, participantNodes),
+      encodeNode("franking", {}, [encodeNode("franking_tag", {}, frankingTag)]),
+      encodeNode("trace", {}, [encodeNode("request_id", {}, Buffer.from((0, import_node_crypto4.randomUUID)().replace(/-/g, ""), "hex"))])
+    ]);
+    await e2eeSocket.sendFrame(marshal(msgNode));
+    logger.info("sendE2EERevokeAction", `E2EE DM revoke sent for message ${messageId} in ${threadId}`);
+  }
+}
+
+// src/actions/messaging/reaction.action.ts
+async function sendReactionAction(ctx, input) {
+  await ctx.messagingService.react(ctx.requireApi(), input);
+}
+
+// src/actions/messaging/unsend.action.ts
+async function unsendMessageAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  let isE2EEConnected = true;
+  try {
+    ctx.requireE2EESocket();
+  } catch {
+    isE2EEConnected = false;
+  }
+  if (isE2EEConnected && isE2EE) {
+    await sendE2EERevokeAction(ctx, input.threadId, input.messageId, input.fromMe ?? true);
+    return;
+  }
+  await ctx.messagingService.unsend(ctx.requireApi(), input.messageId);
+}
+
+// src/actions/messaging/edit.action.ts
+var import_node_crypto5 = require("crypto");
+async function editMessageAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (e2eeConnected && isE2EE) {
+    await sendE2EEEdit(ctx, input.threadId, input.messageId, input.newText);
+    return;
+  }
+  await ctx.threadService.editMessage(ctx.requireApi(), {
+    messageId: input.messageId,
+    newText: input.newText
+  });
+}
+async function sendE2EEEdit(ctx, threadId, messageId, newText) {
+  const e2eeSocket = ctx.requireE2EESocket();
+  const e2eeClient = ctx.e2eeService.getClient();
+  const selfJid = ctx.getSelfE2EEJid();
+  const isGroup = threadId.includes("@g.us") || threadId.includes(".g.");
+  const editAttr = "1";
+  const toJid = isGroup ? threadId : normalizeDMThreadToJid(threadId);
+  const consumerApp = e2eeClient.buildEditMessage(messageId, newText);
+  const { messageApp, frankingTag } = e2eeClient.buildMessageApplication(consumerApp);
+  const newMessageId = String(BigInt(Math.floor(Math.random() * 1e15)));
+  if (isGroup) {
+    const memberJids = await ctx.e2eeHandler.getGroupParticipants(threadId);
+    const deviceUsers = uniqueJids([...memberJids, toBareMessengerJid(selfJid)]);
+    const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList(deviceUsers)).filter((jid) => !sameMessengerDevice(jid, selfJid));
+    const groupResult = await e2eeClient.encryptGroupMessageApplication(
+      threadId,
+      selfJid,
+      messageApp,
+      newMessageId
+    );
+    const participantNodes = [];
+    for (const deviceJid of deviceJids) {
+      try {
+        if (!await e2eeClient.hasSession(deviceJid)) {
+          const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+          await e2eeClient.establishSession(deviceJid, bundle);
+        }
+        const payload = sameMessengerUser(deviceJid, selfJid) ? groupResult.selfDevicePayload : groupResult.devicePayload;
+        const skdmEnc = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+        participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+          encodeNode("enc", { v: "3", type: skdmEnc.type }, skdmEnc.ciphertext)
+        ]));
+      } catch (err) {
+        logger.error("editMessageAction", `Failed to distribute edit SKDM to ${deviceJid}:`, err);
+      }
+    }
+    const phash = buildParticipantListHash(deviceJids);
+    const msgNode = encodeNode("message", { to: threadId, type: "text", id: newMessageId, phash, edit: editAttr }, [
+      encodeNode("participants", {}, participantNodes),
+      encodeNode("franking", {}, [encodeNode("franking_tag", {}, frankingTag)]),
+      encodeNode("trace", {}, [encodeNode("request_id", {}, Buffer.from((0, import_node_crypto5.randomUUID)().replace(/-/g, ""), "hex"))]),
+      encodeNode("enc", { v: "3", type: "skmsg", "decrypt-fail": "hide" }, groupResult.groupCiphertext)
+    ]);
+    await e2eeSocket.sendFrame(marshal(msgNode));
+    logger.info("editMessageAction", `E2EE group edit sent for message ${messageId} in ${threadId}`);
+  } else {
+    const devicePayload = e2eeClient.buildMessageTransport({ messageApp });
+    const selfDevicePayload = e2eeClient.buildMessageTransport({
+      messageApp,
+      dsm: { destinationJid: toJid, phash: "" }
+    });
+    const participantNodes = [];
+    const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
+    for (const deviceJid of deviceJids) {
+      if (sameMessengerDevice(deviceJid, selfJid)) continue;
+      try {
+        if (!await e2eeClient.hasSession(deviceJid)) {
+          const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+          await e2eeClient.establishSession(deviceJid, bundle);
+        }
+        const payload = sameMessengerUser(deviceJid, selfJid) ? selfDevicePayload : devicePayload;
+        const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+        participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+          encodeNode("enc", { v: "3", type: encrypted.type, "decrypt-fail": "hide" }, encrypted.ciphertext)
+        ]));
+      } catch (err) {
+        logger.error("editMessageAction", `Failed to encrypt edit to ${deviceJid}:`, err);
+      }
+    }
+    const msgNode = encodeNode("message", { to: toJid, type: "text", id: newMessageId, edit: editAttr }, [
+      encodeNode("participants", {}, participantNodes),
+      encodeNode("franking", {}, [encodeNode("franking_tag", {}, frankingTag)]),
+      encodeNode("trace", {}, [encodeNode("request_id", {}, Buffer.from((0, import_node_crypto5.randomUUID)().replace(/-/g, ""), "hex"))])
+    ]);
+    await e2eeSocket.sendFrame(marshal(msgNode));
+    logger.info("editMessageAction", `E2EE DM edit sent for message ${messageId} to ${toJid}`);
+  }
+}
+
+// src/actions/messaging/send-location.action.ts
+var import_node_crypto6 = require("crypto");
+async function sendLocationAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  let isE2EEConnected = true;
+  try {
+    ctx.requireE2EESocket();
+  } catch {
+    isE2EEConnected = false;
+  }
+  if (isE2EEConnected && isE2EE) {
+    return sendE2EELocation(ctx, input);
+  }
+  const response = await ctx.messagingService.sendLocation(ctx.requireApi(), input);
+  return String(response.messageId ?? response.messageID ?? "");
+}
+async function sendE2EELocation(ctx, input) {
+  const e2eeSocket = ctx.requireE2EESocket();
+  const e2eeClient = ctx.e2eeService.getClient();
+  const selfJid = ctx.getSelfE2EEJid();
+  const isGroup = input.threadId.includes("@g.us") || input.threadId.includes(".g.");
+  const messageId = String(BigInt(Math.floor(Math.random() * 1e15)));
+  let previewTransport;
+  if (input.previewImage) {
+    try {
+      const uploadConfig = await ctx.getMediaUploadConfig();
+      const media = await e2eeClient.encryptAndUploadMedia(
+        uploadConfig,
+        input.previewImage,
+        "image",
+        "image/jpeg",
+        async () => ctx.refreshMediaUploadConfig()
+      );
+      previewTransport = e2eeClient.buildLocationPreviewTransport(media.mediaFields);
+    } catch (err) {
+      logger.warn("sendLocationAction", `Location preview upload failed, sending text-only card: ${err}`);
+    }
+  }
+  const armadilloApp = e2eeClient.buildLocationXMA({
+    latitude: input.latitude,
+    longitude: input.longitude,
+    title: input.name,
+    address: input.address,
+    previewTransport
+  });
+  const { messageApp, frankingTag } = e2eeClient.buildArmadilloMessageApplication(armadilloApp);
+  const frankingNode = encodeNode("franking", {}, [
+    encodeNode("franking_tag", {}, frankingTag)
+  ]);
+  const traceNode = encodeNode("trace", {}, [
+    encodeNode("request_id", {}, Buffer.from((0, import_node_crypto6.randomUUID)().replace(/-/g, ""), "hex"))
+  ]);
+  if (isGroup) {
+    const groupJid = input.threadId;
+    const memberJids = await ctx.e2eeHandler.getGroupParticipants(groupJid);
+    const deviceUsers = uniqueJids([...memberJids, toBareMessengerJid(selfJid)]);
+    const deviceJids2 = uniqueJids(await ctx.e2eeHandler.getDeviceList(deviceUsers)).filter((jid) => !sameMessengerDevice(jid, selfJid));
+    const groupResult = await e2eeClient.encryptGroupMessageApplication(
+      groupJid,
+      selfJid,
+      messageApp,
+      messageId
+    );
+    const participantNodes2 = [];
+    for (const deviceJid of deviceJids2) {
+      try {
+        if (!await e2eeClient.hasSession(deviceJid)) {
+          const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+          await e2eeClient.establishSession(deviceJid, bundle);
+        }
+        const payload = sameMessengerUser(deviceJid, selfJid) ? groupResult.selfDevicePayload : groupResult.devicePayload;
+        const skdmEnc = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+        participantNodes2.push(encodeNode("to", { jid: deviceJid }, [
+          encodeNode("enc", { v: "3", type: skdmEnc.type }, skdmEnc.ciphertext)
+        ]));
+      } catch (err) {
+        logger.error("sendLocationAction", `Failed to distribute location SKDM to ${deviceJid}:`, err);
+      }
+    }
+    const phash = buildParticipantListHash(deviceJids2);
+    const msgNode2 = encodeNode("message", { to: groupJid, type: "text", id: messageId, phash }, [
+      encodeNode("participants", {}, participantNodes2),
+      frankingNode,
+      traceNode,
+      encodeNode("enc", { v: "3", type: "skmsg" }, groupResult.groupCiphertext)
+    ]);
+    await e2eeSocket.sendFrame(marshal(msgNode2));
+    ctx.outgoingE2EECache.remember({
+      kind: "group",
+      chatJid: groupJid,
+      messageId,
+      messageType: "location",
+      messageApp,
+      frankingTag,
+      createdAtMs: now()
+    });
+    logger.info("sendLocationAction", `E2EE group location sent to ${groupJid} with ${participantNodes2.length} devices`);
+    return messageId;
+  }
+  const toJid = normalizeDMThreadToJid(input.threadId);
+  const devicePayload = e2eeClient.buildMessageTransport({ messageApp });
+  const selfDevicePayload = e2eeClient.buildMessageTransport({
+    messageApp,
+    dsm: { destinationJid: toJid, phash: "" }
+  });
+  const participantNodes = [];
+  const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
+  for (const deviceJid of deviceJids) {
+    if (sameMessengerDevice(deviceJid, selfJid)) continue;
+    try {
+      if (!await e2eeClient.hasSession(deviceJid)) {
+        const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+        await e2eeClient.establishSession(deviceJid, bundle);
+      }
+      const payload = sameMessengerUser(deviceJid, selfJid) ? selfDevicePayload : devicePayload;
+      const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+      participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+        encodeNode("enc", { v: "3", type: encrypted.type }, encrypted.ciphertext)
+      ]));
+    } catch (err) {
+      logger.error("sendLocationAction", `Failed to encrypt location to ${deviceJid}:`, err);
+    }
+  }
+  const msgNode = encodeNode("message", { to: toJid, type: "text", id: messageId }, [
+    encodeNode("participants", {}, participantNodes),
+    frankingNode,
+    traceNode
+  ]);
+  await e2eeSocket.sendFrame(marshal(msgNode));
+  ctx.outgoingE2EECache.remember({
+    kind: "dm",
+    chatJid: toJid,
+    messageId,
+    messageType: "location",
+    messageApp,
+    frankingTag,
+    createdAtMs: now()
+  });
+  logger.info("sendLocationAction", `E2EE DM location sent to ${toJid} with ${participantNodes.length} devices`);
+  return messageId;
+}
+
+// src/actions/messaging/send-typing.action.ts
+async function sendTypingAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (isE2EE && e2eeConnected) {
+    try {
+      const e2eeSocket = ctx.requireE2EESocket();
+      const isGroup = input.threadId.includes("@g.us") || input.threadId.includes(".g.");
+      const toJid = isGroup ? input.threadId : normalizeDMThreadToJid(input.threadId);
+      await e2eeSocket.sendFrame(encodeChatState(ctx.getSelfE2EEJid(), toJid, input.isTyping ? "composing" : "paused"));
+    } catch (err) {
+      logger.debug("sendTypingAction", "E2EE chatstate skipped:", err);
+    }
+    return;
+  }
+  try {
+    await ctx.messagingService.sendTyping(ctx.requireApi(), input);
+  } catch (err) {
+    logger.debug("sendTypingAction", "FCA typing skipped:", err);
+  }
+}
+
+// src/actions/messaging/mark-read.action.ts
+async function markAsReadAction(ctx, input) {
+  await ctx.messagingService.markAsRead(ctx.requireApi(), input);
+}
+
+// src/actions/messaging/listen.action.ts
+async function listenAction(ctx) {
+  const api = ctx.requireApi();
+  await ctx.gateway.startListening(
+    api,
+    (event) => ctx.eventMapper.emitMappedEvent(event),
+    (error) => ctx.eventBus.emit("event", {
+      type: "error",
+      data: { message: error.message }
+    })
+  );
+}
+
+// src/actions/thread/mute.action.ts
+async function muteThreadAction(ctx, input) {
+  await ctx.mediaService.muteThread(ctx.requireApi(), input);
+}
+
+// src/actions/thread/rename.action.ts
+async function renameThreadAction(ctx, input) {
+  await ctx.mediaService.renameThread(ctx.requireApi(), input);
+}
+
+// src/actions/thread/set-group-photo.action.ts
+async function setGroupPhotoAction(ctx, input) {
+  await ctx.mediaService.setGroupPhoto(ctx.requireApi(), input);
+}
+
+// src/actions/thread/delete.action.ts
+async function deleteThreadAction(ctx, input) {
+  await ctx.mediaService.deleteThread(ctx.requireApi(), input);
+}
+
+// src/actions/thread/create.action.ts
+async function createThreadAction(ctx, input) {
+  return ctx.mediaService.createThread(ctx.requireApi(), input);
+}
+
+// src/actions/thread/get-list.action.ts
+async function getThreadListAction(ctx, input) {
+  return ctx.threadService.getThreadList(ctx.requireApi(), input);
+}
+
+// src/actions/thread/get-history.action.ts
+async function getThreadHistoryAction(ctx, input) {
+  return ctx.threadService.getThreadHistory(ctx.requireApi(), input);
+}
+
+// src/actions/thread/forward-attachment.action.ts
+async function forwardAttachmentAction(ctx, input) {
+  await ctx.threadService.forwardAttachment(ctx.requireApi(), input);
+}
+
+// src/actions/thread/create-poll.action.ts
+async function createPollAction(ctx, input) {
+  await ctx.threadService.createPoll(ctx.requireApi(), input);
+}
+
+// src/actions/thread/add-member.action.ts
+async function addGroupMemberAction(ctx, input) {
+  await ctx.threadService.addGroupMember(ctx.requireApi(), input);
+}
+
+// src/actions/thread/remove-member.action.ts
+async function removeGroupMemberAction(ctx, input) {
+  await ctx.threadService.removeGroupMember(ctx.requireApi(), input);
+}
+
+// src/actions/thread/change-admin-status.action.ts
+async function changeAdminStatusAction(ctx, input) {
+  await ctx.threadService.changeAdminStatus(ctx.requireApi(), input);
+}
+
+// src/actions/thread/leave-group.action.ts
+async function leaveGroupAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (isE2EE) {
+    if (!e2eeConnected) {
+      throw new Error("Cannot leave an E2EE group while E2EE is not connected");
+    }
+    const groupJid = input.threadId.includes("@") ? input.threadId : `${input.threadId}@g.us`;
+    await ctx.e2eeHandler.leaveGroup(groupJid);
+    return;
+  }
+  await ctx.threadService.leaveGroup(ctx.requireApi(), input);
+}
+
+// src/actions/user/search.action.ts
+async function searchUsersAction(ctx, input) {
+  return ctx.mediaService.searchUsers(ctx.requireApi(), input);
+}
+
+// src/actions/user/get-info.action.ts
+async function getUserInfoAction(ctx, input) {
+  return ctx.mediaService.getUserInfo(ctx.requireApi(), input);
+}
+
+// src/actions/user/get-friends-list.action.ts
+async function getFriendsListAction(ctx) {
+  return ctx.threadService.getFriendsList(ctx.requireApi());
+}
+
+// src/actions/user/block-user.action.ts
+async function blockUserAction(ctx, input) {
+  await ctx.threadService.changeBlockedStatus(ctx.requireApi(), input, true);
+}
+
+// src/actions/user/unblock-user.action.ts
+async function unblockUserAction(ctx, input) {
+  await ctx.threadService.changeBlockedStatus(ctx.requireApi(), input, false);
+}
+
+// src/actions/media/send-media.action.ts
+var import_node_crypto7 = require("crypto");
+var import_node_buffer = require("buffer");
+function inferMediaType(fileName, mimeType) {
+  const mime = (mimeType ?? "").toLowerCase();
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+  const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
+  if (["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp"].includes(ext)) return "image";
+  if (["mp4", "mov", "avi", "mkv", "webm", "3gp", "m4v"].includes(ext)) return "video";
+  if (["mp3", "ogg", "aac", "flac", "wav", "m4a", "opus"].includes(ext)) return "audio";
+  return "document";
+}
+async function sendE2EEMediaDM(ctx, input, mediaType, buildMessage, buildViewOnceMessage) {
+  const e2eeSocket = ctx.requireE2EESocket();
+  if (input.threadId.includes("@g.us") || input.threadId.includes(".g.")) {
+    throw new Error(`E2EE group ${mediaType} send is not implemented yet`);
+  }
+  const e2eeClient = ctx.e2eeService.getClient();
+  const selfJid = ctx.getSelfE2EEJid();
+  const toJid = normalizeDMThreadToJid(input.threadId);
+  const messageId = String(BigInt(Math.floor(Math.random() * 1e15)));
+  const uploadConfig = await ctx.getMediaUploadConfig();
+  const defaultMime = mediaType === "image" ? "image/png" : mediaType === "video" ? "video/mp4" : mediaType === "audio" ? "audio/ogg" : "application/octet-stream";
+  const refreshUploadConfig = async () => {
+    logger.info("sendMediaAction", `Media upload 401, refreshing media_conn config...`);
+    return ctx.refreshMediaUploadConfig();
+  };
+  const media = await e2eeClient.encryptAndUploadMedia(
+    uploadConfig,
+    input.data,
+    mediaType,
+    input.mimeType || defaultMime,
+    refreshUploadConfig
+  );
+  const mediaFields = { ...media.mediaFields };
+  if (input.width !== void 0) mediaFields.width = input.width;
+  if (input.height !== void 0) mediaFields.height = input.height;
+  if (mediaType === "video" && input.thumbnail) {
+    const thumb = await e2eeClient.encryptAndUploadMedia(
+      uploadConfig,
+      input.thumbnail,
+      "image",
+      "image/jpeg",
+      refreshUploadConfig
+    );
+    mediaFields.thumbnailFileSHA256 = thumb.fileSHA256;
+    mediaFields.thumbnailFileEncSHA256 = thumb.fileEncSHA256;
+    mediaFields.thumbnailDirectPath = thumb.directPath;
+    mediaFields.thumbnailMediaKey = thumb.mediaKey;
+    mediaFields.thumbnailObjectId = thumb.objectId;
+    mediaFields.thumbnailMediaKeyTimestamp = thumb.mediaFields.mediaKeyTimestamp;
+    if (thumb.mediaFields.width !== void 0) mediaFields.thumbnailWidth = thumb.mediaFields.width;
+    if (thumb.mediaFields.height !== void 0) mediaFields.thumbnailHeight = thumb.mediaFields.height;
+  }
+  const replyTo = input.replyToMessageId ? {
+    messageId: input.replyToMessageId,
+    chatJid: toJid,
+    senderJid: input.replyToSenderJid ?? toJid
+  } : void 0;
+  const group = input.groupId !== void 0 && input.groupSize !== void 0 && input.groupIndex !== void 0 ? { groupId: input.groupId, groupSize: input.groupSize, groupIndex: input.groupIndex } : void 0;
+  const useViewOnce = Boolean(input.viewOnce && buildViewOnceMessage);
+  const appBytes = useViewOnce ? buildViewOnceMessage(mediaFields) : buildMessage(mediaFields);
+  const { messageApp, frankingTag } = useViewOnce ? e2eeClient.buildArmadilloMessageApplication(appBytes, replyTo, group) : e2eeClient.buildMessageApplication(appBytes, replyTo, group);
+  const devicePayload = e2eeClient.buildMessageTransport({
+    messageApp,
+    backupDirective: { messageId, actionType: "UPSERT" }
+  });
+  const selfDevicePayload = e2eeClient.buildMessageTransport({
+    messageApp,
+    dsm: { destinationJid: toJid, phash: "" },
+    backupDirective: { messageId, actionType: "UPSERT" }
+  });
+  const participantNodes = [];
+  const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
+  if (deviceJids.length === 0) {
+    logger.warn("sendMediaAction", `No E2EE devices discovered for ${toJid}; sending empty participant list`);
+  }
+  for (const deviceJid of deviceJids) {
+    if (sameMessengerDevice(deviceJid, selfJid)) continue;
+    try {
+      if (!await e2eeClient.hasSession(deviceJid)) {
+        logger.info("sendMediaAction", `Establishing new session with ${deviceJid}`);
+        const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+        await e2eeClient.establishSession(deviceJid, bundle);
+      }
+      const payload = sameMessengerUser(deviceJid, selfJid) ? selfDevicePayload : devicePayload;
+      const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+      participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+        encodeNode("enc", { v: "3", type: encrypted.type, mediatype: mediaType }, encrypted.ciphertext)
+      ]));
+    } catch (err) {
+      logger.error("sendMediaAction", `Failed to encrypt E2EE ${mediaType} fanout to ${deviceJid}:`, err);
+    }
+  }
+  const msgNode = encodeNode("message", { to: toJid, type: "media", id: messageId }, [
+    encodeNode("participants", {}, participantNodes),
+    encodeNode("franking", {}, [
+      encodeNode("franking_tag", {}, frankingTag)
+    ]),
+    encodeNode("trace", {}, [
+      encodeNode("request_id", {}, import_node_buffer.Buffer.from((0, import_node_crypto7.randomUUID)().replace(/-/g, ""), "hex"))
+    ])
+  ]);
+  await e2eeSocket.sendFrame(marshal(msgNode));
+  ctx.outgoingE2EECache.remember({
+    kind: "dm",
+    chatJid: toJid,
+    messageId,
+    messageType: mediaType,
+    messageApp,
+    frankingTag,
+    createdAtMs: now()
+  });
+  logger.info("sendMediaAction", `E2EE ${mediaType} sent to ${toJid} with ${participantNodes.length} devices`);
+  return { messageId, timestampMs: now(), directPath: media.directPath };
+}
+async function sendImageAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (e2eeConnected && isE2EE) {
+    return sendE2EEMediaDM(ctx, input, "image", (fields) => ctx.e2eeService.getClient().buildImageMessage({ ...fields, caption: input.caption }), (fields) => ctx.e2eeService.getClient().buildRavenImageMessage(fields));
+  }
+  return ctx.mediaService.sendImage(ctx.requireApi(), input);
+}
+async function sendVideoAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (e2eeConnected && isE2EE) {
+    return sendE2EEMediaDM(ctx, input, "video", (fields) => ctx.e2eeService.getClient().buildVideoMessage({ ...fields, caption: input.caption }), (fields) => ctx.e2eeService.getClient().buildRavenVideoMessage(fields));
+  }
+  return ctx.mediaService.sendVideo(ctx.requireApi(), input);
+}
+async function sendAudioAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (e2eeConnected && isE2EE) {
+    return sendE2EEMediaDM(ctx, input, "audio", (fields) => ctx.e2eeService.getClient().buildAudioMessage(fields));
+  }
+  return ctx.mediaService.sendAudio(ctx.requireApi(), input);
+}
+async function sendFileAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (e2eeConnected && isE2EE) {
+    return sendE2EEMediaDM(ctx, input, "document", (fields) => ctx.e2eeService.getClient().buildDocumentMessage({ ...fields, fileName: input.fileName, caption: input.caption }));
+  }
+  return ctx.mediaService.sendFile(ctx.requireApi(), input);
+}
+async function sendFilesAction(ctx, input) {
+  if (input.attachments.length === 0) {
+    throw new Error("sendFiles requires at least one attachment");
+  }
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (e2eeConnected && isE2EE) {
+    const batchGroupId = input.attachments.length > 1 ? (0, import_node_crypto7.randomUUID)().toUpperCase() : void 0;
+    const results = [];
+    for (let i = 0; i < input.attachments.length; i++) {
+      const att = input.attachments[i];
+      const mediaInput = {
+        threadId: input.threadId,
+        data: att.data,
+        fileName: att.fileName,
+        mimeType: att.mimeType,
+        // Caption on first attachment only
+        caption: i === 0 ? input.caption : void 0,
+        replyToMessageId: i === 0 ? input.replyToMessageId : void 0,
+        width: att.width,
+        height: att.height,
+        seconds: att.seconds,
+        ptt: att.ptt,
+        viewOnce: att.viewOnce,
+        groupId: batchGroupId,
+        groupSize: batchGroupId ? input.attachments.length : void 0,
+        groupIndex: batchGroupId ? i : void 0
+      };
+      const mediaType = inferMediaType(att.fileName, att.mimeType);
+      let result;
+      switch (mediaType) {
+        case "image":
+          result = await sendImageAction(ctx, mediaInput);
+          break;
+        case "video":
+          result = await sendVideoAction(ctx, mediaInput);
+          break;
+        case "audio":
+          result = await sendAudioAction(ctx, mediaInput);
+          break;
+        default:
+          result = await sendFileAction(ctx, mediaInput);
+          break;
+      }
+      results.push(result);
+    }
+    return results;
+  }
+  return ctx.mediaService.sendFiles(ctx.requireApi(), {
+    threadId: input.threadId,
+    attachments: input.attachments.map((a) => ({ data: a.data, fileName: a.fileName })),
+    caption: input.caption,
+    replyToMessageId: input.replyToMessageId
+  });
+}
+async function sendStickerAction(ctx, input) {
+  const isE2EE = ctx.isE2EEThreadId(input.threadId);
+  const e2eeConnected = !!ctx.e2eeHandler && !!ctx.e2eeService.getClient();
+  if (e2eeConnected && isE2EE) {
+    if (input.threadId.includes("@g.us") || input.threadId.includes(".g.")) {
+      throw new Error("E2EE group sticker send is not implemented yet");
+    }
+    return sendE2EEStickerDM(ctx, input);
+  }
+  return ctx.mediaService.sendSticker(ctx.requireApi(), input);
+}
+async function sendE2EEStickerDM(ctx, input) {
+  const e2eeSocket = ctx.requireE2EESocket();
+  const e2eeClient = ctx.e2eeService.getClient();
+  const selfJid = ctx.getSelfE2EEJid();
+  const toJid = normalizeDMThreadToJid(input.threadId);
+  const messageId = String(BigInt(Math.floor(Math.random() * 1e15)));
+  const stickerId = String(input.stickerId);
+  const consumerApp = e2eeClient.buildReferenceStickerMessage({
+    stickerId,
+    width: input.width,
+    height: input.height,
+    isAnimated: input.isAnimated
+  });
+  const stickerMeta = JSON.stringify({
+    sticker: {
+      ...input.stickerPackId ? { sticker_pack_id: input.stickerPackId } : {},
+      sticker_id: stickerId,
+      is_unlockable: false,
+      media_template_key_id: null
+    }
+  });
+  const replyTo = input.replyToMessageId ? { messageId: input.replyToMessageId, chatJid: toJid, senderJid: toJid } : void 0;
+  const { messageApp, frankingTag } = e2eeClient.buildMessageApplication(consumerApp, replyTo, void 0, stickerMeta);
+  const devicePayload = e2eeClient.buildMessageTransport({
+    messageApp,
+    backupDirective: { messageId, actionType: "UPSERT" }
+  });
+  const selfDevicePayload = e2eeClient.buildMessageTransport({
+    messageApp,
+    dsm: { destinationJid: toJid, phash: "" },
+    backupDirective: { messageId, actionType: "UPSERT" }
+  });
+  const participantNodes = [];
+  const deviceJids = uniqueJids(await ctx.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
+  if (deviceJids.length === 0) {
+    logger.warn("sendStickerAction", `No E2EE devices discovered for ${toJid}; sending empty participant list`);
+  }
+  for (const deviceJid of deviceJids) {
+    if (sameMessengerDevice(deviceJid, selfJid)) continue;
+    try {
+      if (!await e2eeClient.hasSession(deviceJid)) {
+        logger.info("sendStickerAction", `Establishing new session with ${deviceJid}`);
+        const bundle = await ctx.e2eeHandler.getPreKeyBundle(deviceJid);
+        await e2eeClient.establishSession(deviceJid, bundle);
+      }
+      const payload = sameMessengerUser(deviceJid, selfJid) ? selfDevicePayload : devicePayload;
+      const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
+      participantNodes.push(encodeNode("to", { jid: deviceJid }, [
+        encodeNode("enc", { v: "3", type: encrypted.type, mediatype: "sticker" }, encrypted.ciphertext)
+      ]));
+    } catch (err) {
+      logger.error("sendStickerAction", `Failed to encrypt E2EE sticker fanout to ${deviceJid}:`, err);
+    }
+  }
+  const msgNode = encodeNode("message", { to: toJid, type: "media", id: messageId }, [
+    encodeNode("participants", {}, participantNodes),
+    encodeNode("franking", {}, [
+      encodeNode("franking_tag", {}, frankingTag)
+    ]),
+    encodeNode("trace", {}, [
+      encodeNode("request_id", {}, import_node_buffer.Buffer.from((0, import_node_crypto7.randomUUID)().replace(/-/g, ""), "hex"))
+    ])
+  ]);
+  await e2eeSocket.sendFrame(marshal(msgNode));
+  ctx.outgoingE2EECache.remember({
+    kind: "dm",
+    chatJid: toJid,
+    messageId,
+    messageType: "sticker",
+    messageApp,
+    frankingTag,
+    createdAtMs: now()
+  });
+  logger.info("sendStickerAction", `E2EE sticker ${stickerId} sent to ${toJid} with ${participantNodes.length} devices`);
+  return { messageId, timestampMs: now() };
+}
+async function downloadMediaAction(ctx, input) {
+  return ctx.mediaService.downloadMedia(input);
+}
+
 // src/services/auth.service.ts
-var import_promises = require("node:fs/promises");
+var import_promises = require("fs/promises");
+function normalizeAppStateCookie(item) {
+  const cookie = item ?? {};
+  return {
+    key: String(cookie.key ?? cookie.name ?? ""),
+    value: String(cookie.value ?? ""),
+    domain: typeof cookie.domain === "string" ? cookie.domain : ".facebook.com",
+    path: typeof cookie.path === "string" ? cookie.path : "/",
+    expires: typeof cookie.expires === "number" && Number.isFinite(cookie.expires) ? cookie.expires : typeof cookie.expirationDate === "number" && Number.isFinite(cookie.expirationDate) ? cookie.expirationDate : Date.now() + 1e3 * 60 * 60 * 24 * 365
+  };
+}
+function appStateChangeKey(cookies) {
+  return JSON.stringify(cookies.map((cookie) => [cookie.key, cookie.value, cookie.domain, cookie.path]));
+}
 var AuthService = class {
   constructor(sessionRepository) {
     this.sessionRepository = sessionRepository;
   }
   sessionRepository;
+  persistedAppStateJson = /* @__PURE__ */ new Map();
   async readAppState(config) {
     let parsed;
     if (config.appState) {
@@ -695,16 +1754,32 @@ var AuthService = class {
     if (!Array.isArray(parsed)) {
       throw new Error("Invalid appState format: expected an array");
     }
-    return parsed.map((item) => {
-      const cookie = item;
-      return {
-        key: String(cookie.key ?? cookie.name ?? ""),
-        value: String(cookie.value ?? ""),
-        domain: typeof cookie.domain === "string" ? cookie.domain : ".facebook.com",
-        path: typeof cookie.path === "string" ? cookie.path : "/",
-        expires: typeof cookie.expires === "number" && Number.isFinite(cookie.expires) ? cookie.expires : typeof cookie.expirationDate === "number" && Number.isFinite(cookie.expirationDate) ? cookie.expirationDate : Date.now() + 1e3 * 60 * 60 * 24 * 365
-      };
-    });
+    return parsed.map(normalizeAppStateCookie);
+  }
+  /** Remember the on-disk appState so only real rotations get written back. */
+  seedPersistedAppState(path, cookies) {
+    this.persistedAppStateJson.set(path, appStateChangeKey(cookies.map(normalizeAppStateCookie)));
+  }
+  /**
+   * Write rotated session cookies back to the appState file. Facebook
+   * rotates session cookies in its responses; without this write-back
+   * the file stays a stale snapshot that is eventually rejected.
+   * Writes are atomic (temp file + rename), skipped when nothing
+   * changed, and refused for empty or c_user-less cookie sets so a
+   * broken read can never clobber a good file. Returns true when the
+   * file was actually updated.
+   */
+  async persistAppState(path, cookies) {
+    const normalized = cookies.map(normalizeAppStateCookie).filter((cookie) => cookie.key.length > 0);
+    if (normalized.length === 0) return false;
+    if (!normalized.some((cookie) => cookie.key === "c_user")) return false;
+    const changeKey = appStateChangeKey(normalized);
+    if (this.persistedAppStateJson.get(path) === changeKey) return false;
+    const tmpPath = `${path}.tmp`;
+    await (0, import_promises.writeFile)(tmpPath, JSON.stringify(normalized, null, 2), "utf-8");
+    await (0, import_promises.rename)(tmpPath, path);
+    this.persistedAppStateJson.set(path, changeKey);
+    return true;
   }
   async saveSession(path, session) {
     await this.sessionRepository.write(path, session);
@@ -715,29 +1790,9 @@ var AuthService = class {
 };
 
 // src/services/facebook-gateway.service.ts
-var import_node_stream = require("node:stream");
-
-// src/utils/logger.ts
-var isDebug = !!process.env.DEBUG || process.env.NODE_ENV === "development";
-var logger = {
-  info: (...args) => {
-    console.log(...args);
-  },
-  debug: (...args) => {
-    if (isDebug) {
-      console.log(...args);
-    }
-  },
-  warn: (...args) => {
-    console.warn(...args);
-  },
-  error: (...args) => {
-    console.error(...args);
-  }
-};
-
-// src/services/facebook-gateway.service.ts
-var fcaLogin = require("fca-unofficial");
+var import_node_stream = require("stream");
+var import_node_buffer2 = require("buffer");
+var import_node_crypto8 = require("crypto");
 function normalizeError(error) {
   if (error instanceof Error) {
     return error;
@@ -748,24 +1803,25 @@ function normalizeError(error) {
   return new Error("Unknown FCA error");
 }
 var FacebookGatewayService = class {
-  async login(appState) {
-    return new Promise((resolve, reject) => {
-      fcaLogin({ appState }, {}, (err, api) => {
-        if (err) {
-          reject(normalizeError(err));
-          return;
-        }
-        if (!api) {
-          reject(new Error("Login succeeded without API instance"));
-          return;
-        }
-        resolve(api);
-      });
-    });
+  async login(appState, customLogin) {
+    if (!customLogin) {
+      throw new Error(
+        "No FCA login provided: this library does not bundle an FCA implementation - pass loginFca or fcaApi in ClientOptions"
+      );
+    }
+    let api;
+    try {
+      api = await customLogin(appState);
+    } catch (err) {
+      throw normalizeError(err);
+    }
+    if (!api) {
+      throw new Error("Custom FCA login succeeded without API instance");
+    }
+    return api;
   }
   configure(api) {
-    var _a2;
-    (_a2 = api.setOptions) == null ? void 0 : _a2.call(api, {
+    api.setOptions?.({
       selfListen: false,
       listenEvents: true,
       autoMarkRead: false,
@@ -788,6 +1844,11 @@ var FacebookGatewayService = class {
   }
   async sendMessage(api, threadId, text, replyToMessageId) {
     const response = await Promise.resolve(api.sendMessage(text, threadId, void 0, replyToMessageId));
+    return response ?? {};
+  }
+  async sendLocationMessage(api, threadId, latitude, longitude) {
+    const payload = { location: { latitude, longitude, current: true } };
+    const response = await Promise.resolve(api.sendMessage(payload, threadId));
     return response ?? {};
   }
   async sendAttachmentMessage(api, input) {
@@ -858,32 +1919,14 @@ var FacebookGatewayService = class {
     return response ?? {};
   }
   stop(api) {
-    var _a2;
-    (_a2 = api.stopListenMqtt) == null ? void 0 : _a2.call(api);
+    api.stopListenMqtt?.();
   }
   /**
    * Fetch the Crypto Auth Token (CAT) required for E2EE connection.
    * This uses the MAWCatQuery GraphQL document.
    */
   async fetchCAT(api) {
-    var _a2, _b;
-    // ZAO_CAT_DTSG_FIX_V2
-    const __zaoResolveDtsg = async (force) => {
-      if (!force && typeof api.fb_dtsg === "string" && api.fb_dtsg.length > 0) return api.fb_dtsg;
-      let token = "";
-      try {
-        const page = await api.httpGet("https://www.facebook.com/");
-        const html = typeof page === "string" ? page : (page && page.body ? String(page.body) : "");
-        token =
-          (html.match(/"DTSGInitData",\[\],\{"token":"([^"]+)"/) || [])[1] ||
-          (html.match(/"DTSGInitialData".*?token":"([^"]+)"/) || [])[1] ||
-          (html.match(/name="fb_dtsg"\s+value="([^"]+)"/) || [])[1] ||
-          "";
-      } catch (_) { token = ""; }
-      if (token) api.fb_dtsg = token;
-      return token;
-    };
-    let fb_dtsg = await __zaoResolveDtsg(false);
+    const fb_dtsg = api.fb_dtsg;
     const userId = api.getCurrentUserID();
     logger.debug("FacebookGatewayService", "Fetching CAT via GraphQL...");
     const resText = await api.httpPost("https://www.facebook.com/api/graphql/", {
@@ -903,28 +1946,8 @@ var FacebookGatewayService = class {
       logger.error("FacebookGatewayService", "Failed to parse CAT response:", resText);
       throw new Error("Failed to parse CAT response");
     }
-    const cat = (_b = (_a2 = data == null ? void 0 : data.data) == null ? void 0 : _a2.secure_message_over_wa_cat_query) == null ? void 0 : _b.encrypted_serialized_cat;
+    const cat = data?.data?.secure_message_over_wa_cat_query?.encrypted_serialized_cat;
     if (!cat) {
-      // ZAO_CAT_DTSG_FIX_V2
-      // A stale/expired fb_dtsg also surfaces as 1357004. Re-scrape once.
-      const __zaoRetryDtsg = await __zaoResolveDtsg(true);
-      if (__zaoRetryDtsg && __zaoRetryDtsg !== fb_dtsg) {
-        const retryText = await api.httpPost("https://www.facebook.com/api/graphql/", {
-          fb_dtsg: __zaoRetryDtsg,
-          variables: "{}",
-          doc_id: "23999698219677129",
-          __user: userId,
-          __a: "1",
-          __jssesw: "1",
-          server_timestamps: "true"
-        });
-        const retryData = JSON.parse(String(retryText).replace("for (;;);", "").trim());
-        const retryCat = (_b = (_a2 = retryData == null ? void 0 : retryData.data) == null ? void 0 : _a2.secure_message_over_wa_cat_query) == null ? void 0 : _b.encrypted_serialized_cat;
-        if (retryCat) {
-          logger.info("FacebookGatewayService", "CAT fetched after fb_dtsg refresh.");
-          return retryCat;
-        }
-      }
       logger.error("FacebookGatewayService", "CAT GraphQL response (no cat):", resText);
       throw new Error("Failed to extract CAT token from GraphQL response");
     }
@@ -952,7 +1975,6 @@ var FacebookGatewayService = class {
    * Register the device for ICDC.
    */
   async registerICDC(api, fbid, deviceId, fbCat, payload) {
-    var _a2;
     if (typeof api.httpPost !== "function") {
       throw new Error("api.httpPost is required for ICDC register");
     }
@@ -963,7 +1985,7 @@ var FacebookGatewayService = class {
       device_id: deviceId,
       ...payload
     };
-    const appState = (_a2 = api.getAppState) == null ? void 0 : _a2.call(api);
+    const appState = api.getAppState?.();
     const cookies = (appState || []).map((c) => `${c.key}=${c.value}`).join("; ");
     const userAgent = "Facebook Messenger/441.1.0.32.115 (Android 13; 480dpi; 1080x2236; Xiaomi; 2210132G; cupid; qcom; en_US; 555627749)";
     const params = new URLSearchParams();
@@ -979,24 +2001,8 @@ var FacebookGatewayService = class {
 };
 
 // src/services/media.service.ts
-var https = __toESM(require("node:https"), 1);
-var http = __toESM(require("node:http"), 1);
-
-// src/utils/fca-utils.ts
-function str(v) {
-  if (typeof v === "string") return v;
-  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
-  return "";
-}
-function num(v) {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : 0;
-}
-function now() {
-  return Date.now();
-}
-
-// src/services/media.service.ts
+var https = __toESM(require("https"), 1);
+var http = __toESM(require("http"), 1);
 var MediaService = class {
   constructor(gateway) {
     this.gateway = gateway;
@@ -1204,7 +2210,7 @@ var MediaService = class {
     const result = await Promise.resolve(
       api.createNewGroup([input.userId], "", void 0)
     );
-    const threadId = str((result == null ? void 0 : result.threadID) ?? input.userId) || input.userId;
+    const threadId = str(result?.threadID ?? input.userId) || input.userId;
     return { id: threadId, type: 1, name: "", lastActivityTimestampMs: Date.now() };
   }
 };
@@ -1226,6 +2232,9 @@ var MessagingService = class {
     this.gateway = gateway;
   }
   gateway;
+  async sendLocation(api, input) {
+    return this.gateway.sendLocationMessage(api, input.threadId, input.latitude, input.longitude);
+  }
   async sendText(api, input) {
     return this.gateway.sendMessage(api, input.threadId, input.text, input.replyToMessageId);
   }
@@ -1244,12 +2253,2258 @@ var MessagingService = class {
 };
 
 // src/services/icdc.service.ts
-var import_node_crypto3 = require("node:crypto");
+var HttpStatusError = class extends Error {
+  constructor(status, body) {
+    super(`HTTP error ${status}: ${body}`);
+    this.status = status;
+    this.name = "HttpStatusError";
+  }
+  status;
+};
+var ICDCService = class {
+  constructor(userAgent, initialCookies) {
+    this.userAgent = userAgent;
+    if (initialCookies) this.cookies = initialCookies;
+  }
+  userAgent;
+  baseUrl = "https://reg-e2ee.facebook.com/v2";
+  origin = "https://www.messenger.com";
+  referer = "https://www.messenger.com/messages/";
+  cookies = "";
+  setCookies(cookies) {
+    this.cookies = cookies;
+  }
+  async register(fbid, fbCat, appId, deviceStore) {
+    logger.debug("ICDCService", "Starting ICDC registration...");
+    const form = new URLSearchParams();
+    form.set("fbid", fbid);
+    form.set("fb_cat", fbCat);
+    form.set("app_id", appId);
+    form.set("device_id", deviceStore.facebookUUID);
+    const regIdBuf = Buffer.alloc(4);
+    regIdBuf.writeUInt32BE(deviceStore.registrationId);
+    form.set("e_regid", regIdBuf.toString("base64"));
+    form.set("e_keytype", Buffer.from([5]).toString("base64"));
+    form.set("e_ident", deviceStore.getIdentityPublicKey().toString("base64"));
+    const skeyIdBuf = Buffer.alloc(4);
+    skeyIdBuf.writeUInt32BE(deviceStore.signedPreKeyId);
+    form.set("e_skey_id", skeyIdBuf.subarray(1).toString("base64"));
+    form.set("e_skey_val", deviceStore.getSignedPreKeyPublicKey().toString("base64"));
+    form.set("e_skey_sig", deviceStore.signedPreKeySig.toString("base64"));
+    const registerResp = await this.post(
+      "fb_register_v2",
+      form
+    );
+    if (registerResp.status !== 200) {
+      throw new Error(`ICDC register failed with status ${registerResp.status}`);
+    }
+    logger.info("ICDCService", `ICDC registration successful. WA Device ID: ${registerResp.wa_device_id}`);
+    return registerResp.wa_device_id;
+  }
+  async post(endpoint, body) {
+    const url = `${this.baseUrl}/${endpoint}`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": this.userAgent,
+        "Origin": this.origin,
+        "Referer": this.referer,
+        "Cookie": this.cookies,
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "cross-site"
+      },
+      body: body.toString()
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new HttpStatusError(response.status, text);
+    }
+    return response.json();
+  }
+};
+
+// src/services/thread.service.ts
+var ThreadService = class {
+  constructor(mediaService) {
+    this.mediaService = mediaService;
+  }
+  mediaService;
+  // Thread list
+  async getThreadList(api, input) {
+    if (!api.getThreadList) {
+      throw new Error("getThreadList not available in fca-unofficial");
+    }
+    const tags = input.folder ? [input.folder] : [""];
+    const raw = await Promise.resolve(
+      api.getThreadList(input.limit, input.beforeTimestamp ?? null, tags)
+    );
+    if (!raw) return [];
+    return raw.map((t) => this.mapThread(t));
+  }
+  // Thread history
+  async getThreadHistory(api, input) {
+    if (!api.getThreadHistory) {
+      throw new Error("getThreadHistory not available in fca-unofficial");
+    }
+    const raw = await Promise.resolve(
+      api.getThreadHistory(
+        input.threadId,
+        input.amount,
+        input.beforeTimestamp
+      )
+    );
+    if (!raw) return [];
+    return raw.map((m) => this.mapHistoryMessage(m));
+  }
+  // Forward attachment
+  async forwardAttachment(api, input) {
+    if (!api.forwardAttachment) {
+      throw new Error("forwardAttachment not available in fca-unofficial");
+    }
+    await Promise.resolve(
+      api.forwardAttachment(input.attachmentId, input.threadIds)
+    );
+  }
+  // Poll
+  async createPoll(api, input) {
+    if (!api.createPoll) {
+      throw new Error("createPoll not available in fca-unofficial");
+    }
+    await Promise.resolve(
+      api.createPoll(input.title, input.threadId, input.options ?? {})
+    );
+  }
+  // Edit message (non-E2EE; uses MQTT internally)
+  async editMessage(api, input) {
+    if (!api.editMessage) {
+      throw new Error("editMessage not available in fca-unofficial");
+    }
+    const res = await Promise.resolve(
+      api.editMessage(input.newText, input.messageId)
+    );
+    const r = res ?? {};
+    return {
+      messageId: typeof r["messageID"] === "string" ? r["messageID"] : input.messageId,
+      newText: typeof r["body"] === "string" ? r["body"] : input.newText
+    };
+  }
+  // Group member management
+  async addGroupMember(api, input) {
+    if (!api.addUserToGroup) {
+      throw new Error("addUserToGroup not available in fca-unofficial");
+    }
+    const ids = input.userIds.length === 1 ? input.userIds[0] ?? "" : input.userIds;
+    await Promise.resolve(api.addUserToGroup(ids, input.threadId));
+  }
+  async removeGroupMember(api, input) {
+    if (!api.removeUserFromGroup) {
+      throw new Error("removeUserFromGroup not available in fca-unofficial");
+    }
+    await Promise.resolve(api.removeUserFromGroup(input.userId, input.threadId));
+  }
+  async changeAdminStatus(api, input) {
+    if (!api.changeAdminStatus) {
+      throw new Error("changeAdminStatus not available in fca-unofficial");
+    }
+    await Promise.resolve(
+      api.changeAdminStatus(input.threadId, input.userId, input.isAdmin)
+    );
+  }
+  async leaveGroup(api, input) {
+    if (!api.leaveGroup) {
+      throw new Error("leaveGroup not available in fca-unofficial");
+    }
+    await Promise.resolve(api.leaveGroup(input.threadId));
+  }
+  // Block / unblock
+  async changeBlockedStatus(api, input, block) {
+    if (!api.changeBlockedStatus) {
+      throw new Error("changeBlockedStatus not available in fca-unofficial");
+    }
+    await Promise.resolve(api.changeBlockedStatus(input.userId, block));
+  }
+  // Friends list
+  async getFriendsList(api) {
+    if (!api.getFriendsList) {
+      throw new Error("getFriendsList not available in fca-unofficial");
+    }
+    const raw = await Promise.resolve(api.getFriendsList());
+    if (!raw) return [];
+    return Object.entries(raw).map(([id, info]) => ({
+      id,
+      name: info.name ?? "",
+      firstName: info.firstName,
+      username: info.vanity,
+      profilePictureUrl: info.thumbSrc,
+      gender: info.gender
+    }));
+  }
+  // Private helpers
+  mapThread(t) {
+    return {
+      id: t.threadID,
+      type: t.threadType,
+      name: t.name ?? "",
+      lastActivityTimestampMs: t.timestamp ? Number(t.timestamp) : 0,
+      snippet: t.snippet,
+      unreadCount: t.unreadCount,
+      messageCount: t.messageCount,
+      emoji: t.emoji,
+      muteUntil: t.muteUntil,
+      participantIds: t.participantIDs,
+      adminIds: t.adminIDs,
+      isArchived: t.isArchived,
+      folder: t.folder
+    };
+  }
+  mapHistoryMessage(m) {
+    const attachments = Array.isArray(m.attachments) && m.attachments.length > 0 ? m.attachments.map((a) => this.mediaService.normalizeAttachment(a)).filter((a) => a !== null) : void 0;
+    return {
+      id: m.messageID,
+      threadId: m.threadID,
+      senderId: m.senderID,
+      text: m.body ?? "",
+      timestampMs: m.timestamp ? Number(m.timestamp) : 0,
+      attachments: attachments && attachments.length > 0 ? attachments : void 0
+    };
+  }
+};
+
+// src/e2ee/store/device-store.ts
+var import_node_crypto9 = require("crypto");
+var import_node_crypto10 = require("crypto");
 var import_libsignal_client = require("@signalapp/libsignal-client");
+
+// src/e2ee/store/device-json.ts
+var DEVICE_STORE_SCHEMA_VERSION = 1;
+function parseDeviceJSON(json) {
+  return migrateDeviceJSON(JSON.parse(json));
+}
+function migrateDeviceJSON(data) {
+  return {
+    ...data,
+    schema_version: data.schema_version ?? DEVICE_STORE_SCHEMA_VERSION,
+    next_pre_key_id: data.next_pre_key_id ?? 1,
+    identities: data.identities ?? {},
+    sessions: data.sessions ?? {},
+    pre_keys: data.pre_keys ?? {},
+    sender_keys: data.sender_keys ?? {},
+    signed_pre_keys: data.signed_pre_keys ?? {}
+  };
+}
+function decodeBase64(value) {
+  return Buffer.from(value, "base64");
+}
+function encodeBase64(value) {
+  return Buffer.from(value).toString("base64");
+}
+function mapFromBase64Record(record, keyFromString) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [key, value] of Object.entries(record ?? {})) {
+    out.set(keyFromString(key), Buffer.from(value, "base64"));
+  }
+  return out;
+}
+function base64RecordFromMap(map) {
+  const out = {};
+  for (const [key, value] of map) {
+    out[String(key)] = encodeBase64(value);
+  }
+  return out;
+}
+
+// src/e2ee/store/device-repository.ts
+var import_node_fs = require("fs");
+function readDeviceJSONFile(path) {
+  if (!(0, import_node_fs.existsSync)(path)) return null;
+  return parseDeviceJSON((0, import_node_fs.readFileSync)(path, "utf8"));
+}
+function writeDeviceJSONFile(path, data) {
+  (0, import_node_fs.writeFileSync)(path, data, { mode: 384 });
+}
+
+// src/e2ee/store/device-store.ts
+var u8 = (b) => Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+var DeviceStore = class _DeviceStore {
+  identities = /* @__PURE__ */ new Map();
+  sessions = /* @__PURE__ */ new Map();
+  preKeys = /* @__PURE__ */ new Map();
+  signedPreKeys = /* @__PURE__ */ new Map();
+  senderKeys = /* @__PURE__ */ new Map();
+  kyberKeys = /* @__PURE__ */ new Map();
+  // Noise transport key (not Signal - used in Noise XX handshake)
+  noiseKeyPriv;
+  // Signal identity
+  identityKeyPriv;
+  signedPreKeyPriv;
+  signedPreKeyId;
+  signedPreKeySig;
+  registrationId;
+  // Messenger-specific
+  advSecretKey;
+  facebookUUID;
+  jidUser;
+  jidDevice;
+  nextPreKeyId;
+  // Test helper: when true, skip identity trust checks (TOFU bypass)
+  autoTrust = false;
+  path;
+  onDataChanged;
+  constructor(path) {
+    this.path = path;
+    this.noiseKeyPriv = Buffer.alloc(32);
+    this.identityKeyPriv = Buffer.alloc(32);
+    this.signedPreKeyPriv = Buffer.alloc(32);
+    this.signedPreKeyId = 1;
+    this.signedPreKeySig = Buffer.alloc(64);
+    this.registrationId = 0;
+    this.advSecretKey = Buffer.alloc(32);
+    this.facebookUUID = "";
+    this.nextPreKeyId = 1;
+  }
+  // Factory methods
+  /** Create or load from a JSON file path. */
+  /** Persist the Messenger JID assigned to this registered E2EE device. */
+  setJIDs(id1, id2) {
+    const jid = id1 || id2;
+    const [userPart = "", server = ""] = jid.split("@");
+    if (server !== "msgr" || !userPart) return;
+    const colonIdx = userPart.indexOf(":");
+    const dotIdx = userPart.indexOf(".");
+    const userEnd = dotIdx !== -1 ? dotIdx : colonIdx !== -1 ? colonIdx : userPart.length;
+    const user = userPart.slice(0, userEnd) || userPart;
+    const rawDevice = colonIdx !== -1 ? userPart.slice(colonIdx + 1) : dotIdx !== -1 ? userPart.slice(dotIdx + 1) : "0";
+    const device = Number(rawDevice) || 0;
+    let changed = false;
+    if (user && this.jidUser !== user) {
+      this.jidUser = user;
+      changed = true;
+    }
+    if (device > 0 && this.jidDevice !== device) {
+      this.jidDevice = device;
+      changed = true;
+    }
+    if (changed) this.saveToFile();
+  }
+  /**
+   * Drop only the server-issued device ID, keeping the identity keys,
+   * noise keys and all session state. Used when the server stops
+   * honoring the stored ID, so the next connect re-registers instead
+   * of failing forever.
+   */
+  clearDeviceId() {
+    if (this.jidDevice === void 0) return;
+    this.jidDevice = void 0;
+    this.saveToFile();
+  }
+  static async fromFile(path) {
+    const ds = new _DeviceStore(path);
+    const json = readDeviceJSONFile(path);
+    if (json) {
+      await ds.loadJSON(json);
+    } else {
+      await ds.initNew();
+      ds.saveToFile();
+    }
+    return ds;
+  }
+  /** Load from a JSON string (no file I/O). */
+  static async fromData(json, onDataChanged) {
+    const ds = new _DeviceStore("");
+    ds.onDataChanged = onDataChanged;
+    await ds.loadJSON(parseDeviceJSON(json));
+    return ds;
+  }
+  /** Create a fresh in-memory device (nothing persisted). */
+  static async memoryOnly() {
+    const ds = new _DeviceStore("");
+    await ds.initNew();
+    return ds;
+  }
+  // Init / load
+  async initNew() {
+    const { PrivateKey: PK, IdentityKeyPair: IKP } = await import("@signalapp/libsignal-client");
+    this.noiseKeyPriv = (0, import_node_crypto9.randomBytes)(32);
+    const identityPriv = PK.generate();
+    this.identityKeyPriv = Buffer.from(identityPriv.serialize());
+    const signedPreKeyPriv = PK.generate();
+    this.signedPreKeyPriv = Buffer.from(signedPreKeyPriv.serialize());
+    this.signedPreKeyId = 1;
+    this.signedPreKeySig = Buffer.from(
+      identityPriv.sign(signedPreKeyPriv.getPublicKey().serialize())
+    );
+    const buf = (0, import_node_crypto9.randomBytes)(2);
+    this.registrationId = buf.readUInt16BE(0) & 16383 || 1;
+    this.advSecretKey = (0, import_node_crypto9.randomBytes)(32);
+    this.facebookUUID = (0, import_node_crypto10.randomUUID)();
+    logger.debug("DeviceStore", "Generated new Facebook UUID:", this.facebookUUID);
+    this.nextPreKeyId = 1;
+  }
+  async loadJSON(input) {
+    const d = migrateDeviceJSON(input);
+    this.noiseKeyPriv = decodeBase64(d.noise_key_priv);
+    this.identityKeyPriv = decodeBase64(d.identity_key_priv);
+    this.signedPreKeyPriv = decodeBase64(d.signed_pre_key_priv);
+    this.signedPreKeyId = d.signed_pre_key_id;
+    this.signedPreKeySig = decodeBase64(d.signed_pre_key_sig);
+    this.registrationId = d.registration_id;
+    this.advSecretKey = decodeBase64(d.adv_secret_key);
+    this.facebookUUID = d.facebook_uuid;
+    this.jidUser = d.jid_user;
+    this.jidDevice = d.jid_device;
+    this.nextPreKeyId = d.next_pre_key_id;
+    this.identities = mapFromBase64Record(d.identities, (key) => key);
+    this.sessions = mapFromBase64Record(d.sessions, (key) => key);
+    this.preKeys = mapFromBase64Record(d.pre_keys, Number);
+    this.senderKeys = mapFromBase64Record(d.sender_keys, (key) => key);
+    this.signedPreKeys = mapFromBase64Record(d.signed_pre_keys, Number);
+  }
+  // Serialization
+  toJSON() {
+    const d = {
+      schema_version: DEVICE_STORE_SCHEMA_VERSION,
+      noise_key_priv: encodeBase64(this.noiseKeyPriv),
+      identity_key_priv: encodeBase64(this.identityKeyPriv),
+      signed_pre_key_priv: encodeBase64(this.signedPreKeyPriv),
+      signed_pre_key_id: this.signedPreKeyId,
+      signed_pre_key_sig: encodeBase64(this.signedPreKeySig),
+      registration_id: this.registrationId,
+      adv_secret_key: encodeBase64(this.advSecretKey),
+      facebook_uuid: this.facebookUUID,
+      next_pre_key_id: this.nextPreKeyId,
+      identities: base64RecordFromMap(this.identities),
+      sessions: base64RecordFromMap(this.sessions),
+      pre_keys: base64RecordFromMap(this.preKeys),
+      sender_keys: base64RecordFromMap(this.senderKeys),
+      signed_pre_keys: base64RecordFromMap(this.signedPreKeys)
+    };
+    if (this.jidUser) d.jid_user = this.jidUser;
+    if (this.jidDevice) d.jid_device = this.jidDevice;
+    return d;
+  }
+  getData() {
+    return JSON.stringify(this.toJSON(), null, 2);
+  }
+  saveToFile() {
+    if (this.path) {
+      writeDeviceJSONFile(this.path, this.getData());
+    } else if (this.onDataChanged) {
+      this.onDataChanged(this.getData());
+    }
+  }
+  getIdentityPublicKey() {
+    return Buffer.from(import_libsignal_client.PrivateKey.deserialize(u8(this.identityKeyPriv)).getPublicKey().serialize()).subarray(1);
+  }
+  getIdentityPrivateKey() {
+    return this.identityKeyPriv;
+  }
+  getSignedPreKeyPublicKey() {
+    return Buffer.from(import_libsignal_client.PrivateKey.deserialize(u8(this.signedPreKeyPriv)).getPublicKey().serialize()).subarray(1);
+  }
+  // libsignal IdentityKeyStore
+  async getIdentityKey() {
+    return import_libsignal_client.PrivateKey.deserialize(u8(this.identityKeyPriv));
+  }
+  async _getIdentityKey() {
+    const key = import_libsignal_client.PrivateKey.deserialize(u8(this.identityKeyPriv));
+    return key._nativeHandle;
+  }
+  async getLocalRegistrationId() {
+    return this.registrationId;
+  }
+  async _getLocalRegistrationId() {
+    return this.registrationId;
+  }
+  async _saveIdentity(name, key) {
+    return this.saveIdentity(
+      import_libsignal_client.ProtocolAddress._fromNativeHandle(name),
+      import_libsignal_client.PublicKey._fromNativeHandle(key)
+    );
+  }
+  async saveIdentity(name, key) {
+    const addr = name.toString();
+    const existing = this.identities.get(addr);
+    const keyBytes = key.serialize();
+    const changed = existing == null || !Buffer.from(existing).equals(Buffer.from(keyBytes));
+    this.identities.set(addr, new Uint8Array(keyBytes));
+    this.saveToFile();
+    return changed;
+  }
+  async isTrustedIdentity(name, key, _direction) {
+    if (this.autoTrust) return true;
+    const addr = name.toString();
+    const existing = this.identities.get(addr);
+    if (existing == null) return true;
+    return Buffer.from(existing).equals(Buffer.from(key.serialize()));
+  }
+  async _isTrustedIdentity(name, key, sending) {
+    const addr = import_libsignal_client.ProtocolAddress._fromNativeHandle(name).toString();
+    if (this.autoTrust) return true;
+    const existing = this.identities.get(addr);
+    if (existing == null) return true;
+    const pub = import_libsignal_client.PublicKey._fromNativeHandle(key);
+    return Buffer.from(existing).equals(Buffer.from(pub.serialize()));
+  }
+  async getIdentity(name) {
+    const bytes = this.identities.get(name.toString());
+    if (!bytes) return null;
+    return import_libsignal_client.PublicKey.deserialize(Buffer.from(bytes));
+  }
+  async _getIdentity(name) {
+    const key = await this.getIdentity(import_libsignal_client.ProtocolAddress._fromNativeHandle(name));
+    return key ? key._nativeHandle : null;
+  }
+  // libsignal SessionStore
+  async saveSession(name, record) {
+    this.sessions.set(name.toString(), record.serialize());
+    this.saveToFile();
+  }
+  async _saveSession(name, record) {
+    return this.saveSession(
+      import_libsignal_client.ProtocolAddress._fromNativeHandle(name),
+      import_libsignal_client.SessionRecord._fromNativeHandle(record)
+    );
+  }
+  async getSession(name) {
+    const bytes = this.sessions.get(name.toString());
+    if (!bytes) return null;
+    return import_libsignal_client.SessionRecord.deserialize(Buffer.from(bytes));
+  }
+  async _getSession(name) {
+    const r = await this.getSession(import_libsignal_client.ProtocolAddress._fromNativeHandle(name));
+    return r ? r._nativeHandle : null;
+  }
+  async getExistingSessions(addresses) {
+    const records = [];
+    for (const addr of addresses) {
+      const r = await this.getSession(addr);
+      if (r) records.push(r);
+    }
+    return records;
+  }
+  // libsignal PreKeyStore
+  async savePreKey(id, record) {
+    logger.debug("DeviceStore", `savePreKey: ID=${id}`);
+    this.preKeys.set(id, record.serialize());
+    this.saveToFile();
+  }
+  async _savePreKey(id, record) {
+    return this.savePreKey(id, import_libsignal_client.PreKeyRecord._fromNativeHandle(record));
+  }
+  async getPreKey(id) {
+    const bytes = this.preKeys.get(id);
+    if (!bytes) throw new Error(`PreKey ${id} not found`);
+    return import_libsignal_client.PreKeyRecord.deserialize(Buffer.from(bytes));
+  }
+  async _getPreKey(id) {
+    const r = await this.getPreKey(id);
+    return r._nativeHandle;
+  }
+  async removePreKey(id) {
+    this.preKeys.delete(id);
+    this.saveToFile();
+  }
+  async _removePreKey(id) {
+    return this.removePreKey(id);
+  }
+  // libsignal SignedPreKeyStore
+  async saveSignedPreKey(id, record) {
+    this.signedPreKeys.set(id, Buffer.from(record.serialize()));
+    this.signedPreKeyId = id;
+    this.saveToFile();
+  }
+  async _saveSignedPreKey(id, record) {
+    return this.saveSignedPreKey(id, import_libsignal_client.SignedPreKeyRecord._fromNativeHandle(record));
+  }
+  async getSignedPreKey(id) {
+    logger.debug("DeviceStore", `getSignedPreKey called for ID: ${id} (type: ${typeof id})`);
+    logger.debug("DeviceStore", `Current signedPreKeys IDs:`, Array.from(this.signedPreKeys.keys()));
+    const bytes = this.signedPreKeys.get(id);
+    if (!bytes) {
+      logger.debug("DeviceStore", `Key ${id} not found in map.`);
+      if (id === this.signedPreKeyId && this.signedPreKeyPriv && this.signedPreKeySig) {
+        logger.debug("DeviceStore", `Using fallback for key ${id}`);
+        const priv = import_libsignal_client.PrivateKey.deserialize(u8(this.signedPreKeyPriv));
+        return import_libsignal_client.SignedPreKeyRecord.new(
+          this.signedPreKeyId,
+          0,
+          priv.getPublicKey(),
+          priv,
+          u8(this.signedPreKeySig)
+        );
+      }
+      throw new Error(`SignedPreKey ${id} not found`);
+    }
+    return import_libsignal_client.SignedPreKeyRecord.deserialize(u8(bytes));
+  }
+  async _getSignedPreKey(id) {
+    const r = await this.getSignedPreKey(id);
+    return r._nativeHandle;
+  }
+  // libsignal SenderKeyStore
+  async saveSenderKey(senderAddress, distributionId, record) {
+    const key = `${senderAddress.toString()}::${distributionId}`;
+    logger.debug("DeviceStore", `saveSenderKey: ${key}`);
+    this.senderKeys.set(key, record.serialize());
+    this.saveToFile();
+  }
+  async _saveSenderKey(sender, distributionId, record) {
+    return this.saveSenderKey(
+      import_libsignal_client.ProtocolAddress._fromNativeHandle(sender),
+      distributionId.toString(),
+      import_libsignal_client.SenderKeyRecord._fromNativeHandle(record)
+    );
+  }
+  async getSenderKey(senderAddress, distributionId) {
+    const key = `${senderAddress.toString()}::${distributionId}`;
+    const bytes = this.senderKeys.get(key);
+    logger.debug("DeviceStore", `getSenderKey: ${key}, found=${!!bytes}`);
+    if (!bytes) return null;
+    return import_libsignal_client.SenderKeyRecord.deserialize(Buffer.from(bytes));
+  }
+  listSenderKeyDistributionIds(senderAddress) {
+    const prefix = `${senderAddress.toString()}::`;
+    const distributionIds = [];
+    for (const key of this.senderKeys.keys()) {
+      const keyString = String(key);
+      if (keyString.startsWith(prefix)) {
+        distributionIds.push(keyString.slice(prefix.length));
+      }
+    }
+    return distributionIds;
+  }
+  async _getSenderKey(sender, distributionId) {
+    const r = await this.getSenderKey(
+      import_libsignal_client.ProtocolAddress._fromNativeHandle(sender),
+      distributionId.toString()
+    );
+    return r ? r._nativeHandle : null;
+  }
+  // libsignal KyberPreKeyStore (Memory only - Messenger doesn't use Kyber)
+  async saveKyberPreKey(id, record) {
+    this.kyberKeys.set(id, Buffer.from(record.serialize()));
+  }
+  async _saveKyberPreKey(id, record) {
+    return this.saveKyberPreKey(id, import_libsignal_client.KyberPreKeyRecord._fromNativeHandle(record));
+  }
+  async getKyberPreKey(id) {
+    const data = this.kyberKeys.get(id);
+    if (!data) throw new Error(`Kyber pre-key ${id} not found`);
+    return import_libsignal_client.KyberPreKeyRecord.deserialize(u8(data));
+  }
+  async _getKyberPreKey(id) {
+    const r = await this.getKyberPreKey(id);
+    return r._nativeHandle;
+  }
+  async markKyberPreKeyUsed(id) {
+    this.kyberKeys.delete(id);
+  }
+  async _markKyberPreKeyUsed(id) {
+    return this.markKyberPreKeyUsed(id);
+  }
+  // Convenience: build IdentityKeyPair for libsignal operations
+  async getIdentityKeyPair() {
+    const priv = await this.getIdentityKey();
+    return new import_libsignal_client.IdentityKeyPair(priv.getPublicKey(), priv);
+  }
+  /** Get a fresh unused prekey ID and bump the counter */
+  allocPreKeyId() {
+    return this.nextPreKeyId++;
+  }
+  /** True if store has an established session for this address */
+  hasSession(address) {
+    return this.sessions.has(address);
+  }
+  getPreKeyCount() {
+    return this.preKeys.size;
+  }
+};
+
+// src/e2ee/media/media-crypto.ts
+var import_node_crypto11 = require("crypto");
+var MediaType = {
+  image: "WhatsApp Image Keys",
+  video: "WhatsApp Video Keys",
+  audio: "WhatsApp Audio Keys",
+  document: "WhatsApp Document Keys",
+  sticker: "WhatsApp Image Keys",
+  // same as image
+  history: "WhatsApp History Keys",
+  appstate: "WhatsApp App State Keys"
+};
+var MmsType = {
+  image: "image",
+  video: "video",
+  audio: "ptt",
+  // Messenger only allows PTT (push-to-talk), not generic audio
+  document: "document",
+  sticker: "image",
+  history: "md-msg-hist",
+  appstate: "md-app-state"
+};
+function expandMediaKey(mediaKey, type) {
+  const info = MediaType[type];
+  const expanded = Buffer.from(
+    (0, import_node_crypto11.hkdfSync)("sha256", mediaKey, Buffer.alloc(0), info, 112)
+  );
+  return {
+    iv: expanded.subarray(0, 16),
+    cipherKey: expanded.subarray(16, 48),
+    macKey: expanded.subarray(48, 80),
+    refKey: expanded.subarray(80, 112)
+  };
+}
+function encryptMedia(plaintext, type) {
+  const mediaKey = (0, import_node_crypto11.randomBytes)(32);
+  const { iv, cipherKey, macKey } = expandMediaKey(mediaKey, type);
+  const cipher = (0, import_node_crypto11.createCipheriv)("aes-256-cbc", cipherKey, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const mac = (0, import_node_crypto11.createHmac)("sha256", macKey).update(iv).update(ciphertext).digest().subarray(0, 10);
+  const dataToUpload = Buffer.concat([ciphertext, mac]);
+  return {
+    mediaKey,
+    fileSHA256: Buffer.from((0, import_node_crypto11.createHash)("sha256").update(plaintext).digest()),
+    fileEncSHA256: Buffer.from((0, import_node_crypto11.createHash)("sha256").update(dataToUpload).digest()),
+    fileLength: plaintext.length,
+    dataToUpload
+  };
+}
+var MEDIA_MAC_LENGTH = 10;
+function decryptMedia(opts) {
+  const { data, mediaKey, type, fileSHA256: expectedFileSHA256, fileEncSHA256: expectedFileEncSHA256 } = opts;
+  if (data.length <= MEDIA_MAC_LENGTH) {
+    throw new Error(`Media data too short (${data.length} bytes)`);
+  }
+  if (expectedFileEncSHA256) {
+    const actual = (0, import_node_crypto11.createHash)("sha256").update(data).digest();
+    if (!actual.equals(expectedFileEncSHA256)) {
+      throw new Error("Invalid media enc SHA256 - data corrupted or tampered");
+    }
+  }
+  const ciphertext = data.subarray(0, -MEDIA_MAC_LENGTH);
+  const mac = data.subarray(-MEDIA_MAC_LENGTH);
+  const { iv, cipherKey, macKey } = expandMediaKey(mediaKey, type);
+  const expectedMac = (0, import_node_crypto11.createHmac)("sha256", macKey).update(iv).update(ciphertext).digest().subarray(0, MEDIA_MAC_LENGTH);
+  if (!expectedMac.equals(mac)) {
+    throw new Error("Invalid media HMAC - data corrupted or wrong key");
+  }
+  const decipher = (0, import_node_crypto11.createDecipheriv)("aes-256-cbc", cipherKey, iv);
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  if (expectedFileSHA256) {
+    const actual = (0, import_node_crypto11.createHash)("sha256").update(plaintext).digest();
+    if (!actual.equals(expectedFileSHA256)) {
+      throw new Error("Invalid media SHA256 - file corrupted after decryption");
+    }
+  }
+  return plaintext;
+}
+
+// src/e2ee/media/image-scans.ts
+var import_node_crypto12 = require("crypto");
+function jpegScanLengths(data) {
+  if (data.length < 4 || data[0] !== 255 || data[1] !== 216) return void 0;
+  const entropyEnds = [];
+  const n = data.length;
+  let pos = 0;
+  while (pos + 1 < n) {
+    if (data[pos] !== 255) {
+      pos++;
+      continue;
+    }
+    const marker = data[pos + 1];
+    if (marker === 0 || marker === 255) {
+      pos++;
+      continue;
+    }
+    if (marker === 217) break;
+    if (marker === 1 || marker >= 208 && marker <= 216) {
+      pos += 2;
+      continue;
+    }
+    if (pos + 4 > n) return void 0;
+    const segLen = data.readUInt16BE(pos + 2);
+    if (segLen < 2) return void 0;
+    if (marker === 218) {
+      let p = pos + 2 + segLen;
+      if (p > n) return void 0;
+      while (p + 1 < n) {
+        if (data[p] === 255) {
+          const next = data[p + 1];
+          if (next === 0 || next >= 208 && next <= 215) {
+            p += 2;
+            continue;
+          }
+          break;
+        }
+        p++;
+      }
+      entropyEnds.push(p);
+      pos = p;
+      continue;
+    }
+    pos += 2 + segLen;
+  }
+  if (entropyEnds.length === 0) return void 0;
+  const lengths = [];
+  let prev = 0;
+  for (const end of entropyEnds) {
+    lengths.push(end - prev);
+    prev = end;
+  }
+  return lengths;
+}
+var STREAMING_CHUNK_SIZE = 65536;
+function computeStreamingSidecar(dataToUpload, iv, macKey) {
+  const parts = [];
+  let start = 0;
+  while (start < dataToUpload.length) {
+    const end = Math.min(start + STREAMING_CHUNK_SIZE, dataToUpload.length);
+    const prefix = start === 0 ? iv : dataToUpload.subarray(start - 16, start);
+    const h = (0, import_node_crypto12.createHmac)("sha256", macKey);
+    h.update(prefix);
+    h.update(dataToUpload.subarray(start, end));
+    parts.push(h.digest().subarray(0, 10));
+    start = end;
+  }
+  return Buffer.concat(parts);
+}
+function computeScansSidecar(dataToUpload, iv, macKey, scanLengths) {
+  const ends = [];
+  let acc = 0;
+  for (const len of scanLengths) {
+    acc += len;
+    ends.push(Math.ceil(acc / 16) * 16);
+  }
+  const parts = [];
+  for (let i = 0; i < ends.length; i++) {
+    const start = i === 0 ? 0 : ends[i - 1];
+    const end = i === ends.length - 1 ? dataToUpload.length : ends[i];
+    const prefix = i === 0 ? iv : dataToUpload.subarray(start - 16, start);
+    const h = (0, import_node_crypto12.createHmac)("sha256", macKey);
+    h.update(prefix);
+    h.update(dataToUpload.subarray(start, end));
+    parts.push(h.digest().subarray(0, 10));
+  }
+  return Buffer.concat(parts);
+}
+
+// src/e2ee/media/png-decode.ts
+var import_node_zlib2 = require("zlib");
+var PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+function isPng(data) {
+  return data.length >= 8 && PNG_SIGNATURE.every((b, i) => data[i] === b);
+}
+function channelsFor(colorType) {
+  switch (colorType) {
+    case 0:
+      return 1;
+    case 2:
+      return 3;
+    case 3:
+      return 1;
+    case 4:
+      return 2;
+    case 6:
+      return 4;
+    default:
+      throw new Error(`Unsupported PNG color type ${colorType}`);
+  }
+}
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+function unfilter(raw, width, height, bytesPerRow, bpp) {
+  const out = Buffer.alloc(bytesPerRow * height);
+  let src = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[src++];
+    const rowStart = y * bytesPerRow;
+    const prevStart = rowStart - bytesPerRow;
+    for (let x = 0; x < bytesPerRow; x++) {
+      const value = raw[src++];
+      const left = x >= bpp ? out[rowStart + x - bpp] : 0;
+      const up = y > 0 ? out[prevStart + x] : 0;
+      const upLeft = y > 0 && x >= bpp ? out[prevStart + x - bpp] : 0;
+      let recon;
+      switch (filter) {
+        case 0:
+          recon = value;
+          break;
+        case 1:
+          recon = value + left;
+          break;
+        case 2:
+          recon = value + up;
+          break;
+        case 3:
+          recon = value + (left + up >> 1);
+          break;
+        case 4:
+          recon = value + paeth(left, up, upLeft);
+          break;
+        default:
+          throw new Error(`Unsupported PNG filter type ${filter}`);
+      }
+      out[rowStart + x] = recon & 255;
+    }
+  }
+  return out;
+}
+function readSample(row, bitDepth, sampleIndex) {
+  if (bitDepth === 8) return row[sampleIndex];
+  if (bitDepth === 16) return row[sampleIndex * 2] * 256 + row[sampleIndex * 2 + 1];
+  const bitPos = sampleIndex * bitDepth;
+  const byte = row[bitPos >> 3];
+  const shift = 8 - bitDepth - (bitPos & 7);
+  return byte >> shift & (1 << bitDepth) - 1;
+}
+function scaleSample(value, bitDepth) {
+  if (bitDepth === 8) return value;
+  if (bitDepth === 16) return value >> 8;
+  return Math.round(value * 255 / ((1 << bitDepth) - 1));
+}
+var ADAM7 = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2]
+];
+function decodePng(data) {
+  if (!isPng(data)) throw new Error("Not a PNG file");
+  let width = 0;
+  let height = 0;
+  let bitDepth = 8;
+  let colorType = 6;
+  let interlace = 0;
+  let palette;
+  let trns;
+  const idatParts = [];
+  let offset = 8;
+  while (offset + 12 <= data.length) {
+    const length = data.readUInt32BE(offset);
+    const type = data.toString("ascii", offset + 4, offset + 8);
+    const body = data.subarray(offset + 8, offset + 8 + length);
+    if (type === "IHDR") {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      bitDepth = body[8] ?? 8;
+      colorType = body[9] ?? 6;
+      interlace = body[12] ?? 0;
+    } else if (type === "PLTE") {
+      palette = Buffer.from(body);
+    } else if (type === "tRNS") {
+      trns = Buffer.from(body);
+    } else if (type === "IDAT") {
+      idatParts.push(Buffer.from(body));
+    } else if (type === "IEND") {
+      break;
+    }
+    offset += 12 + length;
+  }
+  if (!width || !height) throw new Error("PNG missing IHDR");
+  const channels = channelsFor(colorType);
+  const bitsPerPixel = channels * bitDepth;
+  const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8));
+  const inflated = (0, import_node_zlib2.inflateSync)(Buffer.concat(idatParts));
+  const rgba = Buffer.alloc(width * height * 4);
+  const passes = interlace === 1 ? ADAM7 : [[0, 0, 1, 1]];
+  let srcOffset = 0;
+  for (const [xStart, yStart, xStep, yStep] of passes) {
+    const passWidth = Math.max(0, Math.ceil((width - xStart) / xStep));
+    const passHeight = Math.max(0, Math.ceil((height - yStart) / yStep));
+    if (passWidth === 0 || passHeight === 0) continue;
+    const bytesPerRow = Math.ceil(passWidth * bitsPerPixel / 8);
+    const passRaw = inflated.subarray(srcOffset, srcOffset + (bytesPerRow + 1) * passHeight);
+    srcOffset += (bytesPerRow + 1) * passHeight;
+    const rows = unfilter(passRaw, passWidth, passHeight, bytesPerRow, bpp);
+    for (let py = 0; py < passHeight; py++) {
+      const row = rows.subarray(py * bytesPerRow, (py + 1) * bytesPerRow);
+      const y = yStart + py * yStep;
+      for (let px = 0; px < passWidth; px++) {
+        const x = xStart + px * xStep;
+        const out = (y * width + x) * 4;
+        const base = px * channels;
+        if (colorType === 3) {
+          const index = readSample(row, bitDepth, px);
+          const p = index * 3;
+          rgba[out] = palette && p + 2 < palette.length ? palette[p] ?? 0 : 0;
+          rgba[out + 1] = palette && p + 2 < palette.length ? palette[p + 1] ?? 0 : 0;
+          rgba[out + 2] = palette && p + 2 < palette.length ? palette[p + 2] ?? 0 : 0;
+          rgba[out + 3] = trns && index < trns.length ? trns[index] ?? 255 : 255;
+        } else if (colorType === 0) {
+          const grayNative = readSample(row, bitDepth, px);
+          const gray = scaleSample(grayNative, bitDepth);
+          rgba[out] = gray;
+          rgba[out + 1] = gray;
+          rgba[out + 2] = gray;
+          const transparent = trns && trns.length >= 2 && grayNative === trns.readUInt16BE(0);
+          rgba[out + 3] = transparent ? 0 : 255;
+        } else {
+          const r = scaleSample(readSample(row, bitDepth, base), bitDepth);
+          const g = channels >= 3 ? scaleSample(readSample(row, bitDepth, base + 1), bitDepth) : r;
+          const b = channels >= 3 ? scaleSample(readSample(row, bitDepth, base + 2), bitDepth) : r;
+          let a = 255;
+          if (colorType === 4) a = scaleSample(readSample(row, bitDepth, base + 1), bitDepth);
+          if (colorType === 6) a = scaleSample(readSample(row, bitDepth, base + 3), bitDepth);
+          if (trns && colorType === 2 && trns.length >= 6) {
+            const rawR = readSample(row, bitDepth, base);
+            const rawG = readSample(row, bitDepth, base + 1);
+            const rawB = readSample(row, bitDepth, base + 2);
+            if (rawR === trns.readUInt16BE(0) && rawG === trns.readUInt16BE(2) && rawB === trns.readUInt16BE(4)) a = 0;
+          }
+          rgba[out] = r;
+          rgba[out + 1] = g;
+          rgba[out + 2] = b;
+          rgba[out + 3] = a;
+        }
+      }
+    }
+  }
+  return { width, height, rgba };
+}
+
+// src/e2ee/media/jpeg-encode.ts
+var QUANT_LUMA = Int32Array.from([
+  16,
+  11,
+  10,
+  16,
+  24,
+  40,
+  51,
+  61,
+  12,
+  12,
+  14,
+  19,
+  26,
+  58,
+  60,
+  55,
+  14,
+  13,
+  16,
+  24,
+  40,
+  57,
+  69,
+  56,
+  14,
+  17,
+  22,
+  29,
+  51,
+  87,
+  80,
+  62,
+  18,
+  22,
+  37,
+  56,
+  68,
+  109,
+  103,
+  77,
+  24,
+  35,
+  55,
+  64,
+  81,
+  104,
+  113,
+  92,
+  49,
+  64,
+  78,
+  87,
+  103,
+  121,
+  120,
+  101,
+  72,
+  92,
+  95,
+  98,
+  112,
+  100,
+  103,
+  99
+]);
+var QUANT_CHROMA = Int32Array.from([
+  17,
+  18,
+  24,
+  47,
+  99,
+  99,
+  99,
+  99,
+  18,
+  21,
+  26,
+  66,
+  99,
+  99,
+  99,
+  99,
+  24,
+  26,
+  56,
+  99,
+  99,
+  99,
+  99,
+  99,
+  47,
+  66,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99,
+  99
+]);
+var ZIGZAG = Int32Array.from([
+  0,
+  1,
+  8,
+  16,
+  9,
+  2,
+  3,
+  10,
+  17,
+  24,
+  32,
+  25,
+  18,
+  11,
+  4,
+  5,
+  12,
+  19,
+  26,
+  33,
+  40,
+  48,
+  41,
+  34,
+  27,
+  20,
+  13,
+  6,
+  7,
+  14,
+  21,
+  28,
+  35,
+  42,
+  49,
+  56,
+  57,
+  50,
+  43,
+  36,
+  29,
+  22,
+  15,
+  23,
+  30,
+  37,
+  44,
+  51,
+  58,
+  59,
+  52,
+  45,
+  38,
+  31,
+  39,
+  46,
+  53,
+  60,
+  61,
+  54,
+  47,
+  55,
+  62,
+  63
+]);
+var DC_LUMA = {
+  bits: Uint8Array.from([0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]),
+  vals: Uint8Array.from([
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+  ])
+};
+var DC_CHROMA = {
+  bits: Uint8Array.from([0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]),
+  vals: Uint8Array.from([
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+  ])
+};
+var AC_LUMA = {
+  bits: Uint8Array.from([0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]),
+  vals: Uint8Array.from([
+    1,
+    2,
+    3,
+    0,
+    4,
+    17,
+    5,
+    18,
+    33,
+    49,
+    65,
+    6,
+    19,
+    81,
+    97,
+    7,
+    34,
+    113,
+    20,
+    50,
+    129,
+    145,
+    161,
+    8,
+    35,
+    66,
+    177,
+    193,
+    21,
+    82,
+    209,
+    240,
+    36,
+    51,
+    98,
+    114,
+    130,
+    9,
+    10,
+    22,
+    23,
+    24,
+    25,
+    26,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    131,
+    132,
+    133,
+    134,
+    135,
+    136,
+    137,
+    138,
+    146,
+    147,
+    148,
+    149,
+    150,
+    151,
+    152,
+    153,
+    154,
+    162,
+    163,
+    164,
+    165,
+    166,
+    167,
+    168,
+    169,
+    170,
+    178,
+    179,
+    180,
+    181,
+    182,
+    183,
+    184,
+    185,
+    186,
+    194,
+    195,
+    196,
+    197,
+    198,
+    199,
+    200,
+    201,
+    202,
+    210,
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218,
+    225,
+    226,
+    227,
+    228,
+    229,
+    230,
+    231,
+    232,
+    233,
+    234,
+    241,
+    242,
+    243,
+    244,
+    245,
+    246,
+    247,
+    248,
+    249,
+    250
+  ])
+};
+var AC_CHROMA = {
+  bits: Uint8Array.from([0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]),
+  vals: Uint8Array.from([
+    0,
+    1,
+    2,
+    3,
+    17,
+    4,
+    5,
+    33,
+    49,
+    6,
+    18,
+    65,
+    81,
+    7,
+    97,
+    113,
+    19,
+    34,
+    50,
+    129,
+    8,
+    20,
+    66,
+    145,
+    161,
+    177,
+    193,
+    9,
+    35,
+    51,
+    82,
+    240,
+    21,
+    98,
+    114,
+    209,
+    10,
+    22,
+    36,
+    52,
+    225,
+    37,
+    241,
+    23,
+    24,
+    25,
+    26,
+    38,
+    39,
+    40,
+    41,
+    42,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    130,
+    131,
+    132,
+    133,
+    134,
+    135,
+    136,
+    137,
+    138,
+    146,
+    147,
+    148,
+    149,
+    150,
+    151,
+    152,
+    153,
+    154,
+    162,
+    163,
+    164,
+    165,
+    166,
+    167,
+    168,
+    169,
+    170,
+    178,
+    179,
+    180,
+    181,
+    182,
+    183,
+    184,
+    185,
+    186,
+    194,
+    195,
+    196,
+    197,
+    198,
+    199,
+    200,
+    201,
+    202,
+    210,
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218,
+    226,
+    227,
+    228,
+    229,
+    230,
+    231,
+    232,
+    233,
+    234,
+    242,
+    243,
+    244,
+    245,
+    246,
+    247,
+    248,
+    249,
+    250
+  ])
+};
+function buildCodes(table) {
+  const code = new Int32Array(256);
+  const size = new Int32Array(256);
+  let k = 0;
+  let codeVal = 0;
+  for (let len = 1; len <= 16; len++) {
+    for (let i = 0; i < table.bits[len - 1]; i++) {
+      const symbol = table.vals[k++];
+      code[symbol] = codeVal;
+      size[symbol] = len;
+      codeVal++;
+    }
+    codeVal <<= 1;
+  }
+  return { code, size };
+}
+var BitWriter = class {
+  bytes = [];
+  acc = 0;
+  count = 0;
+  write(code, size) {
+    this.acc = this.acc << size | code & (1 << size) - 1;
+    this.count += size;
+    while (this.count >= 8) {
+      const byte = this.acc >> this.count - 8 & 255;
+      this.bytes.push(byte);
+      if (byte === 255) this.bytes.push(0);
+      this.count -= 8;
+    }
+    this.acc &= (1 << this.count) - 1;
+  }
+  writeBits(value, size) {
+    if (size > 0) this.write(value, size);
+  }
+  finish() {
+    if (this.count > 0) {
+      const pad = 8 - this.count;
+      const byte = (this.acc << pad | (1 << pad) - 1) & 255;
+      this.bytes.push(byte);
+      if (byte === 255) this.bytes.push(0);
+      this.acc = 0;
+      this.count = 0;
+    }
+    return Buffer.from(this.bytes);
+  }
+};
+var COS = new Float64Array(8 * 8);
+for (let u = 0; u < 8; u++) {
+  for (let x = 0; x < 8; x++) {
+    COS[u * 8 + x] = Math.cos((2 * x + 1) * u * Math.PI / 16);
+  }
+}
+function fdctQuantize(block, quant, out) {
+  const tmp = new Float64Array(64);
+  for (let u = 0; u < 8; u++) {
+    for (let y = 0; y < 8; y++) {
+      let sum = 0;
+      for (let x = 0; x < 8; x++) sum += block[y * 8 + x] * COS[u * 8 + x];
+      tmp[u * 8 + y] = sum * (u === 0 ? Math.SQRT1_2 : 1);
+    }
+  }
+  const raster = new Float64Array(64);
+  for (let v = 0; v < 8; v++) {
+    for (let u = 0; u < 8; u++) {
+      let sum = 0;
+      for (let y = 0; y < 8; y++) sum += tmp[u * 8 + y] * COS[v * 8 + y];
+      const coef = sum * (v === 0 ? Math.SQRT1_2 : 1) * 0.25;
+      raster[v * 8 + u] = coef;
+    }
+  }
+  for (let k = 0; k < 64; k++) {
+    const rasterIdx = ZIGZAG[k];
+    out[k] = Math.round(raster[rasterIdx] / quant[rasterIdx]);
+  }
+}
+function scaleQuant(base, quality) {
+  const q = Math.min(100, Math.max(1, quality));
+  const scale = q < 50 ? Math.floor(5e3 / q) : 200 - 2 * q;
+  return Int32Array.from(base, (v) => Math.min(255, Math.max(1, Math.floor((v * scale + 50) / 100))));
+}
+function magnitudeBits(value) {
+  let v = Math.abs(value);
+  let n = 0;
+  while (v > 0) {
+    n++;
+    v >>= 1;
+  }
+  return n;
+}
+function encodeBlock(writer, coeffs, prevDc, dcCodes, acCodes) {
+  const diff = coeffs[0] - prevDc;
+  const size = magnitudeBits(diff);
+  writer.write(dcCodes.code[size], dcCodes.size[size]);
+  if (size > 0) {
+    writer.writeBits(diff >= 0 ? diff : diff + (1 << size) - 1, size);
+  }
+  let run = 0;
+  for (let i = 1; i < 64; i++) {
+    if (coeffs[i] === 0) {
+      run++;
+      continue;
+    }
+    while (run > 15) {
+      writer.write(acCodes.code[240], acCodes.size[240]);
+      run -= 16;
+    }
+    const sz = magnitudeBits(coeffs[i]);
+    const symbol = run << 4 | sz;
+    writer.write(acCodes.code[symbol], acCodes.size[symbol]);
+    writer.writeBits(coeffs[i] >= 0 ? coeffs[i] : coeffs[i] + (1 << sz) - 1, sz);
+    run = 0;
+  }
+  if (run > 0) {
+    writer.write(acCodes.code[0], acCodes.size[0]);
+  }
+  return coeffs[0];
+}
+function segment(marker, payload) {
+  const len = Buffer.alloc(2);
+  len.writeUInt16BE(payload.length + 2, 0);
+  return Buffer.concat([Buffer.from([255, marker]), len, payload]);
+}
+function dhtSegment(tableClass, id, table) {
+  const payload = Buffer.concat([
+    Buffer.from([tableClass << 4 | id]),
+    Buffer.from(table.bits),
+    Buffer.from(table.vals)
+  ]);
+  return segment(196, payload);
+}
+function encodeJpeg(rgb, width, height, quality = 88) {
+  const quantLuma = scaleQuant(QUANT_LUMA, quality);
+  const quantChroma = scaleQuant(QUANT_CHROMA, quality);
+  const paddedW = Math.ceil(width / 16) * 16;
+  const paddedH = Math.ceil(height / 16) * 16;
+  const yPlane = new Float64Array(paddedW * paddedH);
+  const cbPlane = new Float64Array(paddedW * paddedH);
+  const crPlane = new Float64Array(paddedW * paddedH);
+  for (let y = 0; y < paddedH; y++) {
+    const sy = Math.min(y, height - 1);
+    for (let x = 0; x < paddedW; x++) {
+      const sx = Math.min(x, width - 1);
+      const src = (sy * width + sx) * 3;
+      const r = rgb[src] ?? 0;
+      const g = rgb[src + 1] ?? 0;
+      const b = rgb[src + 2] ?? 0;
+      const dst = y * paddedW + x;
+      yPlane[dst] = 0.299 * r + 0.587 * g + 0.114 * b;
+      cbPlane[dst] = -0.16873589 * r - 0.33126411 * g + 0.5 * b + 128;
+      crPlane[dst] = 0.5 * r - 0.41868759 * g - 0.08131241 * b + 128;
+    }
+  }
+  const cw = paddedW / 2;
+  const ch = paddedH / 2;
+  const cbDown = new Float64Array(cw * ch);
+  const crDown = new Float64Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const src = 2 * y * paddedW + 2 * x;
+      cbDown[y * cw + x] = (cbPlane[src] + cbPlane[src + 1] + cbPlane[src + paddedW] + cbPlane[src + paddedW + 1]) / 4;
+      crDown[y * cw + x] = (crPlane[src] + crPlane[src + 1] + crPlane[src + paddedW] + crPlane[src + paddedW + 1]) / 4;
+    }
+  }
+  const dcLumaCodes = buildCodes(DC_LUMA);
+  const acLumaCodes = buildCodes(AC_LUMA);
+  const dcChromaCodes = buildCodes(DC_CHROMA);
+  const acChromaCodes = buildCodes(AC_CHROMA);
+  const writer = new BitWriter();
+  const block = new Float64Array(64);
+  const coeffs = new Int32Array(64);
+  let prevDcY = 0;
+  let prevDcCb = 0;
+  let prevDcCr = 0;
+  const encodePlaneBlock = (plane, planeWidth, bx, by, quant, dcCodes, acCodes, prevDc) => {
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        block[y * 8 + x] = plane[(by * 8 + y) * planeWidth + bx * 8 + x] - 128;
+      }
+    }
+    fdctQuantize(block, quant, coeffs);
+    return encodeBlock(writer, coeffs, prevDc, dcCodes, acCodes);
+  };
+  for (let mcuY = 0; mcuY < paddedH / 16; mcuY++) {
+    for (let mcuX = 0; mcuX < paddedW / 16; mcuX++) {
+      for (let by = 0; by < 2; by++) {
+        for (let bx = 0; bx < 2; bx++) {
+          prevDcY = encodePlaneBlock(yPlane, paddedW, mcuX * 2 + bx, mcuY * 2 + by, quantLuma, dcLumaCodes, acLumaCodes, prevDcY);
+        }
+      }
+      prevDcCb = encodePlaneBlock(cbDown, cw, mcuX, mcuY, quantChroma, dcChromaCodes, acChromaCodes, prevDcCb);
+      prevDcCr = encodePlaneBlock(crDown, cw, mcuX, mcuY, quantChroma, dcChromaCodes, acChromaCodes, prevDcCr);
+    }
+  }
+  const entropy = writer.finish();
+  const dqt = (id, quant) => {
+    const ordered = Uint8Array.from(ZIGZAG, (raster) => quant[raster] ?? 0);
+    return segment(219, Buffer.concat([Buffer.from([id]), Buffer.from(ordered)]));
+  };
+  const sofPayload = Buffer.alloc(15);
+  sofPayload[0] = 8;
+  sofPayload.writeUInt16BE(height, 1);
+  sofPayload.writeUInt16BE(width, 3);
+  sofPayload[5] = 3;
+  sofPayload[6] = 1;
+  sofPayload[7] = 34;
+  sofPayload[8] = 0;
+  sofPayload[9] = 2;
+  sofPayload[10] = 17;
+  sofPayload[11] = 1;
+  sofPayload[12] = 3;
+  sofPayload[13] = 17;
+  sofPayload[14] = 1;
+  const sosPayload = Buffer.from([
+    3,
+    1,
+    0,
+    // Y: DC 0, AC 0
+    2,
+    17,
+    // Cb: DC 1, AC 1
+    3,
+    17,
+    // Cr
+    0,
+    63,
+    0
+    // Ss, Se, Ah/Al
+  ]);
+  return Buffer.concat([
+    Buffer.from([255, 216]),
+    segment(224, Buffer.from([74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0])),
+    dqt(0, quantLuma),
+    dqt(1, quantChroma),
+    segment(192, sofPayload),
+    dhtSegment(0, 0, DC_LUMA),
+    dhtSegment(1, 0, AC_LUMA),
+    dhtSegment(0, 1, DC_CHROMA),
+    dhtSegment(1, 1, AC_CHROMA),
+    segment(218, sosPayload),
+    entropy,
+    Buffer.from([255, 217])
+  ]);
+}
+
+// src/e2ee/media/png-to-jpeg.ts
+function transcodePngToJpeg(data, quality = 88) {
+  if (!isPng(data)) return void 0;
+  try {
+    const { width, height, rgba } = decodePng(data);
+    const rgb = Buffer.alloc(width * height * 3);
+    for (let i = 0; i < width * height; i++) {
+      const a = rgba[i * 4 + 3] ?? 255;
+      const inv = 255 - a;
+      rgb[i * 3] = Math.round(((rgba[i * 4] ?? 0) * a + 255 * inv) / 255);
+      rgb[i * 3 + 1] = Math.round(((rgba[i * 4 + 1] ?? 0) * a + 255 * inv) / 255);
+      rgb[i * 3 + 2] = Math.round(((rgba[i * 4 + 2] ?? 0) * a + 255 * inv) / 255);
+    }
+    return encodeJpeg(rgb, width, height, quality);
+  } catch {
+    return void 0;
+  }
+}
+
+// src/e2ee/signal/signal-manager.ts
+var import_libsignal_client4 = require("@signalapp/libsignal-client");
+var import_node_crypto13 = require("crypto");
+
+// src/e2ee/signal/prekey-manager.ts
+var import_libsignal_client2 = require("@signalapp/libsignal-client");
+var WANTED_PREKEY_COUNT = 50;
+var MIN_PREKEY_COUNT = 5;
+var u82 = (b) => Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+async function generatePreKeys(store, count = WANTED_PREKEY_COUNT) {
+  const result = [];
+  for (let i = 0; i < count; i++) {
+    const id = store.allocPreKeyId();
+    const priv = import_libsignal_client2.PrivateKey.generate();
+    const record = import_libsignal_client2.PreKeyRecord.new(id, priv.getPublicKey(), priv);
+    await store.savePreKey(id, record);
+    result.push({ id, record });
+  }
+  return result;
+}
+async function generateSignedPreKey(store) {
+  const identityPriv = await store.getIdentityKey();
+  const priv = import_libsignal_client2.PrivateKey.generate();
+  const pub = priv.getPublicKey();
+  const sig = identityPriv.sign(pub.serialize());
+  const id = store.signedPreKeyId + 1;
+  const record = import_libsignal_client2.SignedPreKeyRecord.new(id, Date.now(), pub, priv, u82(sig));
+  await store.saveSignedPreKey(id, record);
+  return record;
+}
+function buildPreKeyBundle(raw) {
+  const identityKey = PublicKey_deserialize(raw.identityKey);
+  const spkPub = PublicKey_deserialize(raw.signedPreKey.publicKey);
+  let kyberPub = null;
+  let kyberSig = null;
+  let kyberKeyId = null;
+  if (raw.kyberPreKey) {
+    kyberPub = import_libsignal_client2.KEMPublicKey.deserialize(u82(raw.kyberPreKey.publicKey));
+    kyberSig = u82(raw.kyberPreKey.signature);
+    kyberKeyId = raw.kyberPreKey.keyId;
+  }
+  if (raw.preKey) {
+    const pkPub = PublicKey_deserialize(raw.preKey.publicKey);
+    return import_libsignal_client2.PreKeyBundle.new(
+      raw.registrationId,
+      raw.deviceId,
+      raw.preKey.keyId,
+      pkPub,
+      raw.signedPreKey.keyId,
+      spkPub,
+      u82(raw.signedPreKey.signature),
+      identityKey,
+      kyberKeyId,
+      kyberPub,
+      kyberSig
+    );
+  }
+  return import_libsignal_client2.PreKeyBundle.new(
+    raw.registrationId,
+    raw.deviceId,
+    null,
+    null,
+    raw.signedPreKey.keyId,
+    spkPub,
+    u82(raw.signedPreKey.signature),
+    identityKey,
+    kyberKeyId,
+    kyberPub,
+    kyberSig
+  );
+}
+function PublicKey_deserialize(bytes) {
+  return import_libsignal_client2.PublicKey.deserialize(u82(bytes));
+}
+
+// src/e2ee/facebook/facebook-protocol-utils.ts
+var import_crypto = require("crypto");
+var import_libsignal_client3 = require("@signalapp/libsignal-client");
+function encodeVarint(v) {
+  const res = [];
+  while (v >= 128) {
+    res.push(v % 128 | 128);
+    v = Math.floor(v / 128);
+  }
+  res.push(v);
+  return Buffer.from(res);
+}
+function decodeVarint(buf, pos) {
+  let value = 0;
+  let shift = 1;
+  let length = 0;
+  while (true) {
+    const byte = buf[pos + length];
+    if (byte === void 0) throw new Error("Unexpected EOF in varint");
+    value += (byte & 127) * shift;
+    length++;
+    if (!(byte & 128)) break;
+    shift *= 128;
+    if (length > 10) throw new Error("Varint too long");
+  }
+  return { value, length };
+}
+function uuidStringify(buf) {
+  const hex = Buffer.from(buf).toString("hex");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32)
+  ].join("-");
+}
+function uuidParse(uuid) {
+  return Buffer.from(uuid.replace(/-/g, ""), "hex");
+}
+function getMockPrivateKey(jid) {
+  const hash = (0, import_crypto.createHash)("sha256").update(`MOCK_SIG_KEY:${jid}`).digest();
+  return import_libsignal_client3.PrivateKey.deserialize(hash);
+}
+function stableDistributionId(groupJid, senderJid) {
+  const raw = `${groupJid}:${senderJid}`;
+  const bytes = Buffer.alloc(16);
+  for (let i = 0; i < raw.length && i < 16; i++) {
+    bytes[i] = raw.charCodeAt(i) & 255;
+  }
+  bytes[6] = bytes[6] & 15 | 64;
+  bytes[8] = bytes[8] & 63 | 128;
+  return uuidStringify(bytes);
+}
+function parseFBProtobufSKMSG(buf) {
+  let pos = 0;
+  let id = 0;
+  let iteration = 0;
+  let ciphertext = Buffer.alloc(0);
+  try {
+    while (pos < buf.length) {
+      const { value: tagValue, length: tagLen } = decodeVarint(buf, pos);
+      pos += tagLen;
+      const field = tagValue >> 3;
+      if (field === 1) {
+        const { value, length } = decodeVarint(buf, pos);
+        id = value;
+        pos += length;
+      } else if (field === 2) {
+        const { value, length } = decodeVarint(buf, pos);
+        iteration = value;
+        pos += length;
+      } else if (field === 3) {
+        const { value, length } = decodeVarint(buf, pos);
+        pos += length;
+        ciphertext = buf.slice(pos, pos + value);
+        pos += value;
+      } else {
+        const tag = tagValue & 7;
+        if (tag === 0) {
+          const { length } = decodeVarint(buf, pos);
+          pos += length;
+        } else if (tag === 2) {
+          const { value, length } = decodeVarint(buf, pos);
+          pos += length + value;
+        } else break;
+      }
+    }
+    return { id, iteration, ciphertext };
+  } catch (e) {
+    return null;
+  }
+}
+function wrapAsSignalSKMSG(params) {
+  const { distributionId, id, iteration, ciphertext, senderJid } = params;
+  const uuidBuf = uuidParse(distributionId);
+  const protoChunks = [
+    Buffer.from([10, 16]),
+    uuidBuf,
+    // Tag 1 (distributionId)
+    Buffer.from([16]),
+    encodeVarint(id),
+    // Tag 2 (id)
+    Buffer.from([24]),
+    encodeVarint(iteration),
+    // Tag 3 (iteration)
+    Buffer.from([34]),
+    encodeVarint(ciphertext.length),
+    ciphertext
+    // Tag 4 (ct)
+  ];
+  const protobuf2 = Buffer.concat(protoChunks);
+  const header = Buffer.from([51]);
+  const toSign = Buffer.concat([header, protobuf2]);
+  const privKey = getMockPrivateKey(senderJid);
+  const signature = privKey.sign(toSign);
+  return Buffer.concat([toSign, signature]);
+}
+
+// src/e2ee/signal/signal-manager.ts
+var u83 = (b) => {
+  if (!b) return Buffer.alloc(0);
+  return Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+};
+function jidToAddress(jid) {
+  const [userPartRaw = jid, server = ""] = jid.split("@");
+  if (server === "msgr") {
+    const colonIdx = userPartRaw.indexOf(":");
+    const dotIdx = userPartRaw.indexOf(".");
+    const userEnd = dotIdx !== -1 ? dotIdx : colonIdx !== -1 ? colonIdx : userPartRaw.length;
+    const user2 = userPartRaw.slice(0, userEnd) || userPartRaw;
+    const rawDevice = colonIdx !== -1 ? userPartRaw.slice(colonIdx + 1) : dotIdx !== -1 ? userPartRaw.slice(dotIdx + 1) : "0";
+    const device2 = Number(rawDevice) || 0;
+    return import_libsignal_client4.ProtocolAddress.new(user2, device2);
+  }
+  const [userAndAgent = jid, rawDevicePart = ""] = userPartRaw.split(":");
+  const [user = jid, rawAgentPart = ""] = userAndAgent.split(".");
+  const signalUser = rawAgentPart ? `${user}_${rawAgentPart}` : user;
+  const device = rawDevicePart ? Number(rawDevicePart) : 0;
+  return import_libsignal_client4.ProtocolAddress.new(signalUser, device);
+}
+function legacyJidToAddress(jid) {
+  const [userPart] = jid.split("@");
+  const [userAndAgent = jid, rawDevicePart = ""] = (userPart ?? jid).split(":");
+  const [user = jid, rawAgentPart = ""] = userAndAgent.split(".");
+  const signalUser = rawAgentPart ? `${user}_${rawAgentPart}` : user;
+  const device = rawDevicePart ? Number(rawDevicePart) : 0;
+  return import_libsignal_client4.ProtocolAddress.new(signalUser, device);
+}
+function addressCandidatesForJid(jid) {
+  const candidates = [jidToAddress(jid), legacyJidToAddress(jid)];
+  const seen = /* @__PURE__ */ new Set();
+  return candidates.filter((addr) => {
+    const key = addr.toString();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function listSenderKeyDistributionIds(store, senderAddr) {
+  const list = store.listSenderKeyDistributionIds;
+  return typeof list === "function" ? list.call(store, senderAddr) : [];
+}
+async function establishSession(store, recipient, rawBundle) {
+  const bundle = buildPreKeyBundle(rawBundle);
+  await (0, import_libsignal_client4.processPreKeyBundle)(bundle, recipient, store, store);
+}
+async function encryptDM(store, recipient, selfAddress, plaintext) {
+  const cipherMsg = await (0, import_libsignal_client4.signalEncrypt)(u83(plaintext), recipient, store, store);
+  const type = cipherMsg.type() === import_libsignal_client4.CiphertextMessageType.Whisper ? "msg" : "pkmsg";
+  return { type, ciphertext: cipherMsg.serialize() };
+}
+async function decryptDM(store, sender, ciphertext) {
+  const msg = import_libsignal_client4.SignalMessage.deserialize(u83(ciphertext));
+  return Buffer.from(await (0, import_libsignal_client4.signalDecrypt)(msg, sender, store, store));
+}
+async function decryptDMPreKey(store, sender, selfAddress, ciphertext) {
+  const msg = import_libsignal_client4.PreKeySignalMessage.deserialize(u83(ciphertext));
+  return Buffer.from(
+    await (0, import_libsignal_client4.signalDecryptPreKey)(msg, sender, store, store, store, store, store)
+  );
+}
+async function createSenderKeyDistributionMessage(store, groupJid, senderJid) {
+  const distributionId = (0, import_node_crypto13.randomUUID)();
+  const senderAddr = jidToAddress(senderJid);
+  const skdm = await import_libsignal_client4.SenderKeyDistributionMessage.create(senderAddr, distributionId, store);
+  return { skdm, distributionId };
+}
+async function processSKDM(store, senderJid, skdmBytes, groupJid) {
+  const senderAddr = jidToAddress(senderJid);
+  const buf = u83(skdmBytes);
+  const processAndAlias = async (skdm) => {
+    const distributionId = String(skdm.distributionId());
+    await (0, import_libsignal_client4.processSenderKeyDistributionMessage)(senderAddr, skdm, store);
+    if (groupJid) {
+      const stableId = stableDistributionId(groupJid, senderJid);
+      if (stableId !== distributionId) {
+        const record = await store.getSenderKey(senderAddr, distributionId);
+        if (record) {
+          await store.saveSenderKey(senderAddr, stableId, record);
+          logger.debug("signal-manager", `Aliased sender key ${distributionId} -> ${stableId} for ${senderJid} in ${groupJid}`);
+        }
+      }
+    }
+  };
+  try {
+    await processAndAlias(import_libsignal_client4.SenderKeyDistributionMessage.deserialize(buf));
+    return;
+  } catch (primaryErr) {
+    if (buf[0] === 51 && buf.length > 1) {
+      await processAndAlias(import_libsignal_client4.SenderKeyDistributionMessage.deserialize(buf.slice(1)));
+      return;
+    }
+    throw primaryErr;
+  }
+}
+async function encryptGroup(store, groupJid, senderJid, plaintext, distributionId) {
+  const activeDistributionId = distributionId ?? (0, import_node_crypto13.randomUUID)();
+  const senderAddr = jidToAddress(senderJid);
+  const cipherMsg = await (0, import_libsignal_client4.groupEncrypt)(senderAddr, activeDistributionId, store, u83(plaintext));
+  const buf = u83(cipherMsg.serialize());
+  if (buf && buf.length > 0 && buf[0] === 51) {
+    try {
+      const parsed = parseFBProtobufSKMSG(buf.slice(1));
+      if (parsed) {
+        const wrapped = wrapAsSignalSKMSG({ distributionId: activeDistributionId, id: parsed.id, iteration: parsed.iteration, ciphertext: parsed.ciphertext, senderJid });
+        return wrapped;
+      }
+      if (buf.length >= 21 && buf[1] !== 8) {
+        const distId = uuidStringify(buf.slice(1, 17));
+        const id = buf.readUInt32BE(17);
+        const iteration = 0;
+        const ct = buf.slice(21);
+        const wrapped = wrapAsSignalSKMSG({ distributionId: distId, id, iteration, ciphertext: ct, senderJid });
+        return wrapped;
+      }
+    } catch (e) {
+    }
+  }
+  return buf;
+}
+async function decryptGroup(store, senderJid, ciphertext, groupJid) {
+  const senderAddrs = addressCandidatesForJid(senderJid);
+  const senderAddr = senderAddrs[0];
+  let buf = u83(ciphertext);
+  let activeDistributionId;
+  let rewrapInfo = null;
+  if (buf[0] === 51) {
+    try {
+      const msg = import_libsignal_client4.SenderKeyMessage.deserialize(buf);
+      activeDistributionId = String(msg.distributionId());
+    } catch (e) {
+      logger.debug("signal-manager", `Re-encoding Facebook-style SKMSG from ${senderJid}`);
+      let id, iteration, ct, distId;
+      if (buf.length >= 21 && buf[1] !== 8) {
+        distId = uuidStringify(buf.slice(1, 17));
+        id = buf.readUInt32BE(17);
+        iteration = 0;
+        ct = buf.slice(21);
+      } else {
+        const parsed = parseFBProtobufSKMSG(buf.slice(1));
+        if (!parsed) throw new Error("Failed to parse Facebook Protobuf SKMSG");
+        id = parsed.id;
+        iteration = parsed.iteration;
+        ct = parsed.ciphertext;
+        distId = stableDistributionId(groupJid || "unknown", senderJid);
+      }
+      activeDistributionId = distId;
+      rewrapInfo = { id, iteration, ciphertext: ct };
+      buf = wrapAsSignalSKMSG({ distributionId: distId, id, iteration, ciphertext: ct, senderJid });
+    }
+  }
+  try {
+    const result = await (0, import_libsignal_client4.groupDecrypt)(senderAddr, store, buf);
+    return Buffer.from(result);
+  } catch (primaryErr) {
+    const tried = /* @__PURE__ */ new Set([`${senderAddr.toString()}::${activeDistributionId ?? "original"}`]);
+    for (const candidateAddr of senderAddrs.slice(1)) {
+      const attemptKey = `${candidateAddr.toString()}::${activeDistributionId ?? "original"}`;
+      if (tried.has(attemptKey)) continue;
+      tried.add(attemptKey);
+      try {
+        const result = await (0, import_libsignal_client4.groupDecrypt)(candidateAddr, store, buf);
+        logger.debug("signal-manager", `groupDecrypt succeeded with legacy sender address ${candidateAddr.toString()}`);
+        return Buffer.from(result);
+      } catch (candidateErr) {
+        logger.debug("signal-manager", `groupDecrypt fallback failed for ${attemptKey}: ${candidateErr.message}`);
+      }
+    }
+    if (rewrapInfo) {
+      for (const candidateAddr of senderAddrs) {
+        for (const distributionId of listSenderKeyDistributionIds(store, candidateAddr)) {
+          const attemptKey = `${candidateAddr.toString()}::${distributionId}`;
+          if (tried.has(attemptKey)) continue;
+          tried.add(attemptKey);
+          const candidateBuf = wrapAsSignalSKMSG({
+            distributionId,
+            id: rewrapInfo.id,
+            iteration: rewrapInfo.iteration,
+            ciphertext: rewrapInfo.ciphertext,
+            senderJid
+          });
+          try {
+            const result = await (0, import_libsignal_client4.groupDecrypt)(candidateAddr, store, candidateBuf);
+            logger.debug("signal-manager", `groupDecrypt succeeded with sender key ${attemptKey}`);
+            return Buffer.from(result);
+          } catch (candidateErr) {
+            logger.debug("signal-manager", `groupDecrypt fallback failed for ${attemptKey}: ${candidateErr.message}`);
+          }
+        }
+      }
+    }
+    logger.debug("signal-manager", `groupDecrypt failed: ${primaryErr.message} (op: ${primaryErr.operation})`);
+    throw primaryErr;
+  }
+}
+async function hasSession(store, address) {
+  const record = await store.getSession(address);
+  return record != null;
+}
 
 // src/e2ee/message/constants.ts
 var FB_MESSAGE_APPLICATION_VERSION = 2;
 var FB_CONSUMER_MESSAGE_VERSION = 1;
+var FB_ARMADILLO_MESSAGE_VERSION = 1;
 
 // src/e2ee/message/proto/proto-writer.ts
 var ProtoWriter = class {
@@ -1322,7 +4577,7 @@ var ProtoWriter = class {
 function encodeClientPayload(opts) {
   const appVersion = new ProtoWriter().varint(1, 301).varint(2, 0).varint(3, 2).build();
   const userAgent = new ProtoWriter().varint(1, 32).bytes(2, appVersion).string(3, "000").string(4, "000").string(5, "").string(6, "Windows").string(7, "Chrome").string(8, "").varint(10, 3).string(11, "en").string(12, "en").build();
-  const UserAgentStr = process.env.FCA_E2EE_UA || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
+  const UserAgentStr = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.8103.38 Safari/537.36";
   let w = new ProtoWriter().uint64_varint(1, opts.username).bool(3, false).bytes(5, userAgent).varint(12, 1).varint(13, 1).varint(18, opts.deviceId).varint(20, 1).bytes(21, opts.fbCatBase64 ? Buffer.from(opts.fbCatBase64) : Buffer.alloc(0)).bytes(22, opts.fbUserAgent ?? Buffer.from(UserAgentStr)).bool(33, true);
   return w.build();
 }
@@ -1421,10 +4676,14 @@ function optionalDimension(value) {
   return value === void 0 ? void 0 : Math.max(0, Math.trunc(value));
 }
 function encodeDownloadableThumbnailMetadata(m) {
-  const width = optionalDimension(m.width);
-  const height = optionalDimension(m.height);
+  const width = optionalDimension(m.thumbnailWidth ?? m.width);
+  const height = optionalDimension(m.thumbnailHeight ?? m.height);
   if (width === void 0 && height === void 0) return void 0;
-  let thumbnail = new ProtoWriter();
+  const hasOwnThumbnail = !!m.thumbnailDirectPath;
+  let downloadable = new ProtoWriter().bytes(1, hasOwnThumbnail ? m.thumbnailFileSHA256 : m.fileSHA256).bytes(2, hasOwnThumbnail ? m.thumbnailFileEncSHA256 : m.fileEncSHA256).string(3, hasOwnThumbnail ? m.thumbnailDirectPath : m.directPath).bytes(4, hasOwnThumbnail ? m.thumbnailMediaKey : m.mediaKey).uint64_varint(5, hasOwnThumbnail && m.thumbnailMediaKeyTimestamp !== void 0 ? BigInt(Math.max(0, Math.trunc(m.thumbnailMediaKeyTimestamp))) : mediaKeyTimestampSeconds(m));
+  const objectId = hasOwnThumbnail ? m.thumbnailObjectId : m.objectId;
+  if (objectId) downloadable = downloadable.string(6, objectId);
+  let thumbnail = new ProtoWriter().bytes(2, downloadable.build());
   if (width !== void 0) thumbnail = thumbnail.varint(3, width);
   if (height !== void 0) thumbnail = thumbnail.varint(4, height);
   return thumbnail.build();
@@ -1447,6 +4706,27 @@ function encodeImageTransportPayload(m) {
   let ancillary = new ProtoWriter();
   if (height !== void 0) ancillary = ancillary.varint(1, height);
   if (width !== void 0) ancillary = ancillary.varint(2, width);
+  if (m.scansSidecar && m.scansSidecar.length > 0) ancillary = ancillary.bytes(3, m.scansSidecar);
+  if (m.scanLengths) {
+    for (const len of m.scanLengths) ancillary = ancillary.varint(4, len);
+  }
+  ancillary = ancillary.varint(6, 0);
+  return new ProtoWriter().bytes(1, encodeMediaTransportIntegral(transport)).bytes(2, ancillary.build()).build();
+}
+function encodeLocationPreviewTransport(m) {
+  const integral = new ProtoWriter().bytes(1, m.fileSHA256).bytes(2, m.mediaKey).bytes(3, m.fileEncSHA256).string(4, m.directPath).uint64_varint(5, mediaKeyTimestampSeconds(m)).build();
+  let transportAncillary = new ProtoWriter().string(2, m.mimeType);
+  if (m.objectId) transportAncillary = transportAncillary.string(4, m.objectId);
+  const transport = new ProtoWriter().bytes(1, integral).bytes(2, transportAncillary.build()).build();
+  const width = optionalDimension(m.width);
+  const height = optionalDimension(m.height);
+  let ancillary = new ProtoWriter();
+  if (height !== void 0) ancillary = ancillary.varint(1, height);
+  if (width !== void 0) ancillary = ancillary.varint(2, width);
+  if (m.scansSidecar && m.scansSidecar.length > 0) ancillary = ancillary.bytes(3, m.scansSidecar);
+  if (m.scanLengths && m.scanLengths.length > 1) {
+    for (const len of m.scanLengths) ancillary = ancillary.varint(4, len);
+  }
   return new ProtoWriter().bytes(1, encodeMediaTransportIntegral(transport)).bytes(2, ancillary.build()).build();
 }
 function encodeVideoTransportPayload(m) {
@@ -1459,6 +4739,8 @@ function encodeVideoTransportPayload(m) {
   ancillary = ancillary.bool(3, false);
   if (height !== void 0) ancillary = ancillary.varint(4, height);
   if (width !== void 0) ancillary = ancillary.varint(5, width);
+  if (m.streamingSidecar && m.streamingSidecar.length > 0) ancillary = ancillary.bytes(6, m.streamingSidecar);
+  ancillary = ancillary.bool(9, false);
   return new ProtoWriter().bytes(1, encodeMediaTransportIntegral(transport)).bytes(2, ancillary.build()).build();
 }
 function encodeAudioTransportPayload(m) {
@@ -1482,9 +4764,15 @@ function encodeStickerTransportPayload(m) {
   if (width !== void 0) ancillary = ancillary.varint(3, width);
   return new ProtoWriter().bytes(1, integral).bytes(2, ancillary.build()).build();
 }
+function encodeImageSubProtocol(m) {
+  return encodeMediaSubProtocol(encodeImageTransportPayload(m));
+}
+function encodeVideoSubProtocol(m) {
+  return encodeMediaSubProtocol(encodeVideoTransportPayload(m));
+}
 function encodeImageMessage(m) {
-  let w = new ProtoWriter().bytes(1, encodeMediaSubProtocol(encodeImageTransportPayload(m)));
-  if (m.caption) w = w.bytes(2, encodeMessageText(m.caption));
+  let w = new ProtoWriter().bytes(1, encodeImageSubProtocol(m));
+  w = w.bytes(2, m.caption ? encodeMessageText(m.caption) : Buffer.alloc(0));
   const content = new ProtoWriter().bytes(2, w.build()).build();
   const payload = new ProtoWriter().bytes(1, content).build();
   return new ProtoWriter().bytes(1, payload).build();
@@ -1512,6 +4800,28 @@ function encodeDocumentMessage(m) {
 }
 function encodeStickerMessage(m) {
   const stickerMsg = new ProtoWriter().bytes(1, encodeMediaSubProtocol(encodeStickerTransportPayload(m))).build();
+  const content = new ProtoWriter().bytes(12, stickerMsg).build();
+  const payload = new ProtoWriter().bytes(1, content).build();
+  return new ProtoWriter().bytes(1, payload).build();
+}
+function encodeReferenceStickerMessage(opts) {
+  const width = optionalDimension(opts.width);
+  const height = optionalDimension(opts.height);
+  let transportAncillary = new ProtoWriter().string(2, "image/webp");
+  if (width !== void 0 && height !== void 0) {
+    const thumbnail = new ProtoWriter().varint(3, width).varint(4, height).build();
+    transportAncillary = transportAncillary.bytes(3, thumbnail);
+  }
+  const transport = new ProtoWriter().bytes(1, Buffer.alloc(0)).bytes(2, transportAncillary.build()).build();
+  let integral = new ProtoWriter().bytes(1, transport);
+  if (opts.isAnimated) integral = integral.bool(2, true);
+  integral = integral.string(3, opts.stickerId);
+  let ancillary = new ProtoWriter();
+  if (height !== void 0) ancillary = ancillary.varint(2, height);
+  if (width !== void 0) ancillary = ancillary.varint(3, width);
+  ancillary = ancillary.bool(7, false).string(8, opts.stickerId);
+  const stickerTransport = new ProtoWriter().bytes(1, integral.build()).bytes(2, ancillary.build()).build();
+  const stickerMsg = new ProtoWriter().bytes(1, encodeMediaSubProtocol(stickerTransport)).build();
   const content = new ProtoWriter().bytes(12, stickerMsg).build();
   const payload = new ProtoWriter().bytes(1, content).build();
   return new ProtoWriter().bytes(1, payload).build();
@@ -1546,26 +4856,76 @@ function encodeRevokeMessage(messageId, keyOptsOrFromMe = true) {
   return new ProtoWriter().bytes(1, payload).build();
 }
 
+// src/e2ee/message/builders/armadillo-application.ts
+var RAVEN_VIEW_ONCE = 0;
+function encodeRavenApplication(mediaField, subProtocol, ephemeralType) {
+  const raven = new ProtoWriter().varint(1, ephemeralType).bytes(mediaField, subProtocol).build();
+  const content = new ProtoWriter().bytes(14, raven).build();
+  const payload = new ProtoWriter().bytes(1, content).build();
+  return new ProtoWriter().bytes(1, payload).build();
+}
+function encodeRavenImageMessage(m, ephemeralType = RAVEN_VIEW_ONCE) {
+  return encodeRavenApplication(2, encodeImageSubProtocol(m), ephemeralType);
+}
+function encodeRavenVideoMessage(m, ephemeralType = RAVEN_VIEW_ONCE) {
+  return encodeRavenApplication(3, encodeVideoSubProtocol(m), ephemeralType);
+}
+var LOCATION_TARGET_TYPE_V2 = 2003;
+var CTA_BUTTON_OPEN_NATIVE = 11;
+var OVERLAY_ICON_NONE = 5;
+function encodeLocationXMA(opts) {
+  const nativeURL = `messenger://location_share?lat=${opts.latitude}&long=${opts.longitude}`;
+  const cta = new ProtoWriter().varint(1, CTA_BUTTON_OPEN_NATIVE).string(4, nativeURL).build();
+  let xma = new ProtoWriter().varint(2, LOCATION_TARGET_TYPE_V2).string(4, "").varint(6, 0).bytes(7, cta);
+  if (opts.previewTransport) {
+    const preview = new ProtoWriter().bytes(1, opts.previewTransport).varint(2, 2).build();
+    xma = xma.bytes(8, preview);
+  }
+  xma = xma.string(9, opts.title ?? "Pinned location");
+  if (opts.address) xma = xma.string(10, opts.address);
+  const xmaBytes = xma.varint(16, OVERLAY_ICON_NONE).build();
+  const content = new ProtoWriter().bytes(4, xmaBytes).build();
+  const payload = new ProtoWriter().bytes(1, content).build();
+  return new ProtoWriter().bytes(1, payload).build();
+}
+
 // src/e2ee/message/builders/message-application.ts
-var import_node_crypto = require("node:crypto");
-function encodeMessageApplication(consumerAppBytes, replyTo) {
-  const frankingKey = (0, import_node_crypto.randomBytes)(32);
-  const subProtocol = new ProtoWriter().bytes(1, consumerAppBytes).varint(2, FB_CONSUMER_MESSAGE_VERSION).build();
-  const payloadSubProto = new ProtoWriter().varint(1, 0).bytes(2, subProtocol).build();
+var import_node_crypto14 = require("crypto");
+function encodeApplication(subProtocolField, applicationBytes, subProtocolVersion, replyTo, group, readonlyMetadata) {
+  const frankingKey = (0, import_node_crypto14.randomBytes)(19);
+  const subProtocol = new ProtoWriter().bytes(1, applicationBytes).varint(2, subProtocolVersion).build();
+  const payloadSubProto = new ProtoWriter().varint(1, 0).bytes(subProtocolField, subProtocol).build();
   const appPayload = new ProtoWriter().bytes(4, payloadSubProto).build();
-  let metadataWriter = new ProtoWriter().bytes(8, frankingKey).varint(9, 0);
+  let metadataWriter = new ProtoWriter().varint(6, 0).bytes(8, frankingKey).varint(9, 0);
   if (replyTo) {
-    const quoted = new ProtoWriter().string(1, replyTo.messageId).string(2, replyTo.chatJid).string(3, replyTo.senderJid).build();
+    const bareJid = (jid) => jid.replace(/^(\d+)\.\d+(@msgr)$/, "$1$2");
+    const quotedWriter = new ProtoWriter().string(1, replyTo.messageId);
+    if (replyTo.chatJid.includes("@g.us")) {
+      quotedWriter.string(2, replyTo.chatJid);
+    }
+    const quoted = quotedWriter.string(3, bareJid(replyTo.senderJid)).build();
     metadataWriter = metadataWriter.bytes(10, quoted);
+  }
+  if (readonlyMetadata) {
+    metadataWriter = metadataWriter.string(12, readonlyMetadata);
+  }
+  if (group) {
+    metadataWriter = metadataWriter.string(13, group.groupId).varint(14, group.groupSize).varint(15, group.groupIndex);
   }
   const metadata = metadataWriter.build();
   const messageApp = new ProtoWriter().bytes(1, appPayload).bytes(2, metadata).build();
-  const frankingTag = (0, import_node_crypto.createHmac)("sha256", frankingKey).update(messageApp).digest();
+  const frankingTag = (0, import_node_crypto14.createHmac)("sha256", frankingKey).update(messageApp).digest();
   return { messageApp, frankingKey, frankingTag };
+}
+function encodeMessageApplication(consumerAppBytes, replyTo, group, readonlyMetadata) {
+  return encodeApplication(2, consumerAppBytes, FB_CONSUMER_MESSAGE_VERSION, replyTo, group, readonlyMetadata);
+}
+function encodeArmadilloMessageApplication(armadilloAppBytes, replyTo, group) {
+  return encodeApplication(7, armadilloAppBytes, FB_ARMADILLO_MESSAGE_VERSION, replyTo, group);
 }
 
 // src/e2ee/message/builders/message-transport.ts
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto15 = require("crypto");
 function encodeMessageTransport(opts) {
   const padding = opts.padding ?? generatePadding();
   let payload;
@@ -1594,17 +4954,19 @@ function encodeMessageTransport(opts) {
   return transport.bytes(2, protocol).build();
 }
 function generatePadding() {
-  const len = (0, import_node_crypto2.randomBytes)(1)[0] & 255 || 1;
-  const pad = (0, import_node_crypto2.randomBytes)(len);
+  const len = (0, import_node_crypto15.randomBytes)(1)[0] & 255 || 1;
+  const pad = (0, import_node_crypto15.randomBytes)(len);
   pad[len - 1] = len;
   return pad;
 }
 
 // src/e2ee/message/codecs/protobuf-codecs.ts
 var protobuf = __toESM(require("protobufjs"), 1);
-var import_node_path = require("node:path");
-var _a;
-var root = new (((_a = protobuf.default) == null ? void 0 : _a.Root) || protobuf.Root)();
+var import_node_url = require("url");
+var import_node_path = require("path");
+var __filename2 = (0, import_node_url.fileURLToPath)(importMetaUrl);
+var __dirname = (0, import_node_path.dirname)(__filename2);
+var root = new (protobuf.default?.Root || protobuf.Root)();
 root.resolvePath = (origin, target) => {
   return (0, import_node_path.join)(__dirname, "../proto", target);
 };
@@ -1645,1178 +5007,87 @@ function decodeArmadillo(buffer) {
   return ArmadilloAppType.toObject(msg, { longs: String, enums: String, bytes: Buffer });
 }
 
-// src/e2ee/facebook/icdc-payload.ts
-function encodeICDCIdentityList(opts) {
-  const w = new ProtoWriter();
-  w.varint(1, opts.seq);
-  w.uint64_varint(2, BigInt(opts.timestamp));
-  for (const device of opts.devices) {
-    w.bytes(3, Buffer.from(device));
-  }
-  w.varint(4, opts.signingDeviceIndex);
-  return w.build();
+// src/utils/image-size.ts
+var import_node_buffer3 = require("buffer");
+function probeImageSize(data) {
+  if (data.length >= 24 && isPng2(data)) return pngSize(data);
+  if (data.length >= 10 && isGif(data)) return gifSize(data);
+  if (data.length >= 2 && data[0] === 255 && data[1] === 216) return jpegSize(data);
+  if (data.length >= 30 && isWebP(data)) return webpSize(data);
+  return void 0;
 }
-function encodeSignedICDCIdentityList(opts) {
-  const w = new ProtoWriter();
-  w.bytes(1, opts.details);
-  w.bytes(2, opts.signature);
-  return w.build();
+function isPng2(d) {
+  return d[0] === 137 && d[1] === 80 && d[2] === 78 && d[3] === 71 && d[4] === 13 && d[5] === 10 && d[6] === 26 && d[7] === 10 && d.toString("ascii", 12, 16) === "IHDR";
 }
-
-// src/services/icdc.service.ts
-var ICDCService = class {
-  constructor(userAgent, initialCookies) {
-    this.userAgent = userAgent;
-    if (initialCookies) this.cookies = initialCookies;
-  }
-  userAgent;
-  baseUrl = "https://reg-e2ee.facebook.com/v2";
-  origin = "https://www.messenger.com";
-  referer = "https://www.messenger.com/messages/";
-  cookies = "";
-  setCookies(cookies) {
-    this.cookies = cookies;
-  }
-  async register(fbid, fbCat, appId, deviceStore) {
-    logger.debug("ICDCService", "Starting ICDC registration...");
-    try {
-      return await this._registerOnce(fbid, fbCat, appId, deviceStore);
-    } catch (err) {
-      const msg = String(err && err.message ? err.message : err);
-      const alt = appId === "256002347743983" ? "2220391788200892" : "256002347743983";
-      if (/404|HTTP error 40/.test(msg)) {
-        logger.warn("ICDCService", `ICDC register failed with app_id=${appId} (${msg}); retrying with ${alt}...`);
-        return await this._registerOnce(fbid, fbCat, alt, deviceStore);
-      }
-      throw err;
+function pngSize(d) {
+  return { width: d.readUInt32BE(16), height: d.readUInt32BE(20) };
+}
+function isGif(d) {
+  const sig = d.toString("ascii", 0, 6);
+  return sig === "GIF87a" || sig === "GIF89a";
+}
+function gifSize(d) {
+  return { width: d.readUInt16LE(6), height: d.readUInt16LE(8) };
+}
+function jpegSize(d) {
+  let offset = 2;
+  while (offset + 9 <= d.length) {
+    if (d[offset] !== 255) return void 0;
+    const marker = d[offset + 1];
+    if (marker === 192 || marker === 193 || marker === 194) {
+      const height = d.readUInt16BE(offset + 5);
+      const width = d.readUInt16BE(offset + 7);
+      return { width, height };
     }
-  }
-  async _registerOnce(fbid, fbCat, appId, deviceStore) {
-    logger.debug("ICDCService", `Starting ICDC registration (app_id=${appId})...`);
-    // Newer flow: register endpoint accepts device key material directly.
-    // fb_icdc_fetch + signed identity list is no longer required (and now 404s).
-    const form = new URLSearchParams();
-    form.set("fbid", fbid);
-    form.set("fb_cat", fbCat);
-    form.set("app_id", appId);
-    form.set("device_id", deviceStore.facebookUUID);
-
-    const regIdBuf = Buffer.alloc(4);
-    regIdBuf.writeUInt32BE(deviceStore.registrationId);
-    form.set("e_regid", regIdBuf.toString("base64"));
-
-    form.set("e_keytype", Buffer.from([5]).toString("base64"));
-    form.set("e_ident", deviceStore.getIdentityPublicKey().toString("base64"));
-
-    const skeyIdBuf = Buffer.alloc(4);
-    skeyIdBuf.writeUInt32BE(deviceStore.signedPreKeyId);
-    form.set("e_skey_id", skeyIdBuf.subarray(1).toString("base64"));
-
-    form.set("e_skey_val", deviceStore.getSignedPreKeyPublicKey().toString("base64"));
-    form.set("e_skey_sig", deviceStore.signedPreKeySig.toString("base64"));
-
-    const registerResp = await this.post("fb_register_v2", form);
-    if (registerResp.status !== 200) {
-      throw new Error(`ICDC register failed with status ${registerResp.status}`);
+    if (marker === 216 || marker === 1 || marker >= 208 && marker <= 215) {
+      offset += 2;
+      continue;
     }
-    logger.info("ICDCService", `ICDC registration successful. WA Device ID: ${registerResp.wa_device_id}`);
-    return registerResp.wa_device_id;
+    if (offset + 4 > d.length) return void 0;
+    const segmentLength = d.readUInt16BE(offset + 2);
+    if (segmentLength < 2) return void 0;
+    offset += 2 + segmentLength;
   }
-  async fetchICDC(fbid, facebookUUID, appId, fbCat) {
-    const form = new URLSearchParams();
-    form.set("fbid", fbid);
-    form.set("device_id", facebookUUID);
-    form.set("app_id", appId);
-    form.set("fb_cat", fbCat);
-    return this.post("fb_icdc_fetch", form);
+  return void 0;
+}
+function isWebP(d) {
+  return d.toString("ascii", 0, 4) === "RIFF" && d.toString("ascii", 8, 12) === "WEBP";
+}
+function webpSize(d) {
+  const chunk = d.toString("ascii", 12, 16);
+  if (chunk === "VP8X" && d.length >= 30) {
+    const width = 1 + (d[24] | d[25] << 8 | d[26] << 16);
+    const height = 1 + (d[27] | d[28] << 8 | d[29] << 16);
+    return { width, height };
   }
-  async post(endpoint, body) {
-    const urls = [
-      `${this.baseUrl}/${endpoint}`,
-      `https://www.facebook.com/reg-e2ee/v2/${endpoint}`,
-      `https://www.messenger.com/reg-e2ee/v2/${endpoint}`
-    ];
-    let lastErr;
-    for (const url of urls) {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-          "Accept-Language": "en-US,en;q=0.9",
-          "User-Agent": this.userAgent,
-          "Origin": this.origin,
-          "Referer": this.referer,
-          "Cookie": this.cookies,
-          "Sec-Fetch-Dest": "empty",
-          "Sec-Fetch-Mode": "cors",
-          "Sec-Fetch-Site": "same-origin"
-        },
-        body: body.toString()
-      });
-      if (response.ok) return response.json();
-      const text = await response.text();
-      lastErr = new Error(`HTTP error ${response.status} (${endpoint} @ ${url}): ${text}`);
-      logger.warn("ICDCService", `ICDC endpoint attempt failed: ${lastErr.message}`);
-      if (response.status !== 404) throw lastErr;
+  if (chunk === "VP8L" && d.length >= 25) {
+    const bits = d.readUInt32LE(21);
+    const width = 1 + (bits & 16383);
+    const height = 1 + (bits >> 14 & 16383);
+    return { width, height };
+  }
+  if (chunk === "VP8 " && d.length >= 30) {
+    const width = d.readUInt16LE(26) & 16383;
+    const height = d.readUInt16LE(28) & 16383;
+    return { width, height };
+  }
+  return void 0;
+}
+function trimPngTrailingData(data) {
+  const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (data.length < 8 || !SIGNATURE.every((b, i) => data[i] === b)) return data;
+  let offset = 8;
+  while (offset + 12 <= data.length) {
+    const length = data.readUInt32BE(offset);
+    const type = data.toString("ascii", offset + 4, offset + 8);
+    const chunkEnd = offset + 12 + length;
+    if (chunkEnd > data.length) return data;
+    if (type === "IEND") {
+      return chunkEnd < data.length ? data.subarray(0, chunkEnd) : data;
     }
-    throw lastErr || new Error(`ICDC request failed (${endpoint})`);
+    offset = chunkEnd;
   }
-  calculateIdentitiesHash(identities) {
-    const sorted = [...identities].sort(Buffer.compare);
-    const hash = (0, import_node_crypto3.createHash)("sha256");
-    for (const identity of sorted) {
-      hash.update(identity);
-    }
-    return hash.digest().subarray(0, 10);
-  }
-};
-
-// src/services/thread.service.ts
-var ThreadService = class {
-  constructor(mediaService) {
-    this.mediaService = mediaService;
-  }
-  mediaService;
-  // Thread list
-  async getThreadList(api, input) {
-    if (!api.getThreadList) {
-      throw new Error("getThreadList not available in fca-unofficial");
-    }
-    const tags = input.folder ? [input.folder] : [""];
-    const raw = await Promise.resolve(
-      api.getThreadList(input.limit, input.beforeTimestamp ?? null, tags)
-    );
-    if (!raw) return [];
-    return raw.map((t) => this.mapThread(t));
-  }
-  // Thread history
-  async getThreadHistory(api, input) {
-    if (!api.getThreadHistory) {
-      throw new Error("getThreadHistory not available in fca-unofficial");
-    }
-    const raw = await Promise.resolve(
-      api.getThreadHistory(
-        input.threadId,
-        input.amount,
-        input.beforeTimestamp
-      )
-    );
-    if (!raw) return [];
-    return raw.map((m) => this.mapHistoryMessage(m));
-  }
-  // Forward attachment
-  async forwardAttachment(api, input) {
-    if (!api.forwardAttachment) {
-      throw new Error("forwardAttachment not available in fca-unofficial");
-    }
-    await Promise.resolve(
-      api.forwardAttachment(input.attachmentId, input.threadIds)
-    );
-  }
-  // Poll
-  async createPoll(api, input) {
-    if (!api.createPoll) {
-      throw new Error("createPoll not available in fca-unofficial");
-    }
-    await Promise.resolve(
-      api.createPoll(input.title, input.threadId, input.options ?? {})
-    );
-  }
-  // Edit message (non-E2EE; uses MQTT internally)
-  async editMessage(api, input) {
-    if (!api.editMessage) {
-      throw new Error("editMessage not available in fca-unofficial");
-    }
-    const res = await Promise.resolve(
-      api.editMessage(input.newText, input.messageId)
-    );
-    const r = res ?? {};
-    return {
-      messageId: typeof r["messageID"] === "string" ? r["messageID"] : input.messageId,
-      newText: typeof r["body"] === "string" ? r["body"] : input.newText
-    };
-  }
-  // Group member management
-  async addGroupMember(api, input) {
-    if (!api.addUserToGroup) {
-      throw new Error("addUserToGroup not available in fca-unofficial");
-    }
-    const ids = input.userIds.length === 1 ? input.userIds[0] ?? "" : input.userIds;
-    await Promise.resolve(api.addUserToGroup(ids, input.threadId));
-  }
-  async removeGroupMember(api, input) {
-    if (!api.removeUserFromGroup) {
-      throw new Error("removeUserFromGroup not available in fca-unofficial");
-    }
-    await Promise.resolve(api.removeUserFromGroup(input.userId, input.threadId));
-  }
-  async changeAdminStatus(api, input) {
-    if (!api.changeAdminStatus) {
-      throw new Error("changeAdminStatus not available in fca-unofficial");
-    }
-    await Promise.resolve(
-      api.changeAdminStatus(input.threadId, input.userId, input.isAdmin)
-    );
-  }
-  // Friends list
-  async getFriendsList(api) {
-    if (!api.getFriendsList) {
-      throw new Error("getFriendsList not available in fca-unofficial");
-    }
-    const raw = await Promise.resolve(api.getFriendsList());
-    if (!raw) return [];
-    return Object.entries(raw).map(([id, info]) => ({
-      id,
-      name: info.name ?? "",
-      firstName: info.firstName,
-      username: info.vanity,
-      profilePictureUrl: info.thumbSrc,
-      gender: info.gender
-    }));
-  }
-  // Private helpers
-  mapThread(t) {
-    return {
-      id: t.threadID,
-      type: t.threadType,
-      name: t.name ?? "",
-      lastActivityTimestampMs: t.timestamp ? Number(t.timestamp) : 0,
-      snippet: t.snippet,
-      unreadCount: t.unreadCount,
-      messageCount: t.messageCount,
-      emoji: t.emoji,
-      muteUntil: t.muteUntil,
-      participantIds: t.participantIDs,
-      adminIds: t.adminIDs,
-      isArchived: t.isArchived,
-      folder: t.folder
-    };
-  }
-  mapHistoryMessage(m) {
-    const attachments = Array.isArray(m.attachments) && m.attachments.length > 0 ? m.attachments.map((a) => this.mediaService.normalizeAttachment(a)).filter((a) => a !== null) : void 0;
-    return {
-      id: m.messageID,
-      threadId: m.threadID,
-      senderId: m.senderID,
-      text: m.body ?? "",
-      timestampMs: m.timestamp ? Number(m.timestamp) : 0,
-      attachments: attachments && attachments.length > 0 ? attachments : void 0
-    };
-  }
-};
-
-// src/e2ee/store/device-store.ts
-var import_node_crypto4 = require("node:crypto");
-var import_node_crypto5 = require("node:crypto");
-var import_libsignal_client2 = require("@signalapp/libsignal-client");
-
-// src/e2ee/store/device-json.ts
-var DEVICE_STORE_SCHEMA_VERSION = 1;
-function parseDeviceJSON(json) {
-  return migrateDeviceJSON(JSON.parse(json));
-}
-function migrateDeviceJSON(data) {
-  return {
-    ...data,
-    schema_version: data.schema_version ?? DEVICE_STORE_SCHEMA_VERSION,
-    next_pre_key_id: data.next_pre_key_id ?? 1,
-    identities: data.identities ?? {},
-    sessions: data.sessions ?? {},
-    pre_keys: data.pre_keys ?? {},
-    sender_keys: data.sender_keys ?? {},
-    signed_pre_keys: data.signed_pre_keys ?? {}
-  };
-}
-function decodeBase64(value) {
-  return Buffer.from(value, "base64");
-}
-function encodeBase64(value) {
-  return Buffer.from(value).toString("base64");
-}
-function mapFromBase64Record(record, keyFromString) {
-  const out = /* @__PURE__ */ new Map();
-  for (const [key, value] of Object.entries(record ?? {})) {
-    out.set(keyFromString(key), Buffer.from(value, "base64"));
-  }
-  return out;
-}
-function base64RecordFromMap(map) {
-  const out = {};
-  for (const [key, value] of map) {
-    out[String(key)] = encodeBase64(value);
-  }
-  return out;
-}
-
-// src/e2ee/store/device-repository.ts
-var import_node_fs = require("node:fs");
-function readDeviceJSONFile(path) {
-  if (!(0, import_node_fs.existsSync)(path)) return null;
-  return parseDeviceJSON((0, import_node_fs.readFileSync)(path, "utf8"));
-}
-function writeDeviceJSONFile(path, data) {
-  (0, import_node_fs.writeFileSync)(path, data, { mode: 384 });
-}
-
-// src/e2ee/store/device-store.ts
-var u8 = (b) => Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength);
-var DeviceStore = class _DeviceStore {
-  identities = /* @__PURE__ */ new Map();
-  sessions = /* @__PURE__ */ new Map();
-  preKeys = /* @__PURE__ */ new Map();
-  signedPreKeys = /* @__PURE__ */ new Map();
-  senderKeys = /* @__PURE__ */ new Map();
-  kyberKeys = /* @__PURE__ */ new Map();
-  // Noise transport key (not Signal - used in Noise XX handshake)
-  noiseKeyPriv;
-  // Signal identity
-  identityKeyPriv;
-  signedPreKeyPriv;
-  signedPreKeyId;
-  signedPreKeySig;
-  registrationId;
-  // Messenger-specific
-  advSecretKey;
-  facebookUUID;
-  jidUser;
-  jidDevice;
-  nextPreKeyId;
-  // Test helper: when true, skip identity trust checks (TOFU bypass)
-  autoTrust = false;
-  path;
-  onDataChanged;
-  constructor(path) {
-    this.path = path;
-    this.noiseKeyPriv = Buffer.alloc(32);
-    this.identityKeyPriv = Buffer.alloc(32);
-    this.signedPreKeyPriv = Buffer.alloc(32);
-    this.signedPreKeyId = 1;
-    this.signedPreKeySig = Buffer.alloc(64);
-    this.registrationId = 0;
-    this.advSecretKey = Buffer.alloc(32);
-    this.facebookUUID = "";
-    this.nextPreKeyId = 1;
-  }
-  // Factory methods
-  /** Create or load from a JSON file path. */
-  /** Persist the Messenger JID assigned to this registered E2EE device. */
-  setJIDs(id1, id2) {
-    const jid = id1 || id2;
-    const [userPart = "", server = ""] = jid.split("@");
-    if (server !== "msgr" || !userPart) return;
-    const colonIdx = userPart.indexOf(":");
-    const dotIdx = userPart.indexOf(".");
-    const userEnd = dotIdx !== -1 ? dotIdx : colonIdx !== -1 ? colonIdx : userPart.length;
-    const user = userPart.slice(0, userEnd) || userPart;
-    const rawDevice = colonIdx !== -1 ? userPart.slice(colonIdx + 1) : dotIdx !== -1 ? userPart.slice(dotIdx + 1) : "0";
-    const device = Number(rawDevice) || 0;
-    let changed = false;
-    if (user && this.jidUser !== user) {
-      this.jidUser = user;
-      changed = true;
-    }
-    if (device > 0 && this.jidDevice !== device) {
-      this.jidDevice = device;
-      changed = true;
-    }
-    if (changed) this.saveToFile();
-  }
-  static async fromFile(path) {
-    const ds = new _DeviceStore(path);
-    const json = readDeviceJSONFile(path);
-    if (json) {
-      await ds.loadJSON(json);
-    } else {
-      await ds.initNew();
-      ds.saveToFile();
-    }
-    return ds;
-  }
-  /** Load from a JSON string (no file I/O). */
-  static async fromData(json, onDataChanged) {
-    const ds = new _DeviceStore("");
-    ds.onDataChanged = onDataChanged;
-    await ds.loadJSON(parseDeviceJSON(json));
-    return ds;
-  }
-  /** Create a fresh in-memory device (nothing persisted). */
-  static async memoryOnly() {
-    const ds = new _DeviceStore("");
-    await ds.initNew();
-    return ds;
-  }
-  // Init / load
-  async initNew() {
-    const { PrivateKey: PK, IdentityKeyPair: IKP } = await import("@signalapp/libsignal-client");
-    this.noiseKeyPriv = (0, import_node_crypto4.randomBytes)(32);
-    const identityPriv = PK.generate();
-    this.identityKeyPriv = Buffer.from(identityPriv.serialize());
-    const signedPreKeyPriv = PK.generate();
-    this.signedPreKeyPriv = Buffer.from(signedPreKeyPriv.serialize());
-    this.signedPreKeyId = 1;
-    this.signedPreKeySig = Buffer.from(
-      identityPriv.sign(signedPreKeyPriv.getPublicKey().serialize())
-    );
-    const buf = (0, import_node_crypto4.randomBytes)(2);
-    this.registrationId = buf.readUInt16BE(0) & 16383 || 1;
-    this.advSecretKey = (0, import_node_crypto4.randomBytes)(32);
-    this.facebookUUID = (0, import_node_crypto5.randomUUID)();
-    logger.debug("DeviceStore", "Generated new Facebook UUID:", this.facebookUUID);
-    this.nextPreKeyId = 1;
-  }
-  async loadJSON(input) {
-    const d = migrateDeviceJSON(input);
-    this.noiseKeyPriv = decodeBase64(d.noise_key_priv);
-    this.identityKeyPriv = decodeBase64(d.identity_key_priv);
-    this.signedPreKeyPriv = decodeBase64(d.signed_pre_key_priv);
-    this.signedPreKeyId = d.signed_pre_key_id;
-    this.signedPreKeySig = decodeBase64(d.signed_pre_key_sig);
-    this.registrationId = d.registration_id;
-    this.advSecretKey = decodeBase64(d.adv_secret_key);
-    this.facebookUUID = d.facebook_uuid;
-    this.jidUser = d.jid_user;
-    this.jidDevice = d.jid_device;
-    this.nextPreKeyId = d.next_pre_key_id;
-    this.identities = mapFromBase64Record(d.identities, (key) => key);
-    this.sessions = mapFromBase64Record(d.sessions, (key) => key);
-    this.preKeys = mapFromBase64Record(d.pre_keys, Number);
-    this.senderKeys = mapFromBase64Record(d.sender_keys, (key) => key);
-    this.signedPreKeys = mapFromBase64Record(d.signed_pre_keys, Number);
-  }
-  // Serialization
-  toJSON() {
-    const d = {
-      schema_version: DEVICE_STORE_SCHEMA_VERSION,
-      noise_key_priv: encodeBase64(this.noiseKeyPriv),
-      identity_key_priv: encodeBase64(this.identityKeyPriv),
-      signed_pre_key_priv: encodeBase64(this.signedPreKeyPriv),
-      signed_pre_key_id: this.signedPreKeyId,
-      signed_pre_key_sig: encodeBase64(this.signedPreKeySig),
-      registration_id: this.registrationId,
-      adv_secret_key: encodeBase64(this.advSecretKey),
-      facebook_uuid: this.facebookUUID,
-      next_pre_key_id: this.nextPreKeyId,
-      identities: base64RecordFromMap(this.identities),
-      sessions: base64RecordFromMap(this.sessions),
-      pre_keys: base64RecordFromMap(this.preKeys),
-      sender_keys: base64RecordFromMap(this.senderKeys),
-      signed_pre_keys: base64RecordFromMap(this.signedPreKeys)
-    };
-    if (this.jidUser) d.jid_user = this.jidUser;
-    if (this.jidDevice) d.jid_device = this.jidDevice;
-    return d;
-  }
-  getData() {
-    return JSON.stringify(this.toJSON(), null, 2);
-  }
-  saveToFile() {
-    if (this.path) {
-      writeDeviceJSONFile(this.path, this.getData());
-    } else if (this.onDataChanged) {
-      this.onDataChanged(this.getData());
-    }
-  }
-  getIdentityPublicKey() {
-    return Buffer.from(import_libsignal_client2.PrivateKey.deserialize(u8(this.identityKeyPriv)).getPublicKey().serialize()).subarray(1);
-  }
-  getIdentityPrivateKey() {
-    return this.identityKeyPriv;
-  }
-  getSignedPreKeyPublicKey() {
-    return Buffer.from(import_libsignal_client2.PrivateKey.deserialize(u8(this.signedPreKeyPriv)).getPublicKey().serialize()).subarray(1);
-  }
-  // libsignal IdentityKeyStore
-  async getIdentityKey() {
-    return import_libsignal_client2.PrivateKey.deserialize(u8(this.identityKeyPriv));
-  }
-  async _getIdentityKey() {
-    const key = import_libsignal_client2.PrivateKey.deserialize(u8(this.identityKeyPriv));
-    return key._nativeHandle;
-  }
-  async getLocalRegistrationId() {
-    return this.registrationId;
-  }
-  async _getLocalRegistrationId() {
-    return this.registrationId;
-  }
-  async _saveIdentity(name, key) {
-    return this.saveIdentity(
-      import_libsignal_client2.ProtocolAddress._fromNativeHandle(name),
-      import_libsignal_client2.PublicKey._fromNativeHandle(key)
-    );
-  }
-  async saveIdentity(name, key) {
-    const addr = name.toString();
-    const existing = this.identities.get(addr);
-    const keyBytes = key.serialize();
-    const changed = existing == null || !Buffer.from(existing).equals(Buffer.from(keyBytes));
-    this.identities.set(addr, new Uint8Array(keyBytes));
-    this.saveToFile();
-    return changed;
-  }
-  async isTrustedIdentity(name, key, _direction) {
-    if (this.autoTrust) return true;
-    const addr = name.toString();
-    const existing = this.identities.get(addr);
-    if (existing == null) return true;
-    return Buffer.from(existing).equals(Buffer.from(key.serialize()));
-  }
-  async _isTrustedIdentity(name, key, sending) {
-    const addr = import_libsignal_client2.ProtocolAddress._fromNativeHandle(name).toString();
-    if (this.autoTrust) return true;
-    const existing = this.identities.get(addr);
-    if (existing == null) return true;
-    const pub = import_libsignal_client2.PublicKey._fromNativeHandle(key);
-    return Buffer.from(existing).equals(Buffer.from(pub.serialize()));
-  }
-  async getIdentity(name) {
-    const bytes = this.identities.get(name.toString());
-    if (!bytes) return null;
-    return import_libsignal_client2.PublicKey.deserialize(Buffer.from(bytes));
-  }
-  async _getIdentity(name) {
-    const key = await this.getIdentity(import_libsignal_client2.ProtocolAddress._fromNativeHandle(name));
-    return key ? key._nativeHandle : null;
-  }
-  // libsignal SessionStore
-  async saveSession(name, record) {
-    this.sessions.set(name.toString(), record.serialize());
-    this.saveToFile();
-  }
-  async _saveSession(name, record) {
-    return this.saveSession(
-      import_libsignal_client2.ProtocolAddress._fromNativeHandle(name),
-      import_libsignal_client2.SessionRecord._fromNativeHandle(record)
-    );
-  }
-  async getSession(name) {
-    const bytes = this.sessions.get(name.toString());
-    if (!bytes) return null;
-    return import_libsignal_client2.SessionRecord.deserialize(Buffer.from(bytes));
-  }
-  async _getSession(name) {
-    const r = await this.getSession(import_libsignal_client2.ProtocolAddress._fromNativeHandle(name));
-    return r ? r._nativeHandle : null;
-  }
-  async getExistingSessions(addresses) {
-    const records = [];
-    for (const addr of addresses) {
-      const r = await this.getSession(addr);
-      if (r) records.push(r);
-    }
-    return records;
-  }
-  // libsignal PreKeyStore
-  async savePreKey(id, record) {
-    logger.debug("DeviceStore", `savePreKey: ID=${id}`);
-    this.preKeys.set(id, record.serialize());
-    this.saveToFile();
-  }
-  async _savePreKey(id, record) {
-    return this.savePreKey(id, import_libsignal_client2.PreKeyRecord._fromNativeHandle(record));
-  }
-  async getPreKey(id) {
-    const bytes = this.preKeys.get(id);
-    if (!bytes) throw new Error(`PreKey ${id} not found`);
-    return import_libsignal_client2.PreKeyRecord.deserialize(Buffer.from(bytes));
-  }
-  async _getPreKey(id) {
-    const r = await this.getPreKey(id);
-    return r._nativeHandle;
-  }
-  async removePreKey(id) {
-    this.preKeys.delete(id);
-    this.saveToFile();
-  }
-  async _removePreKey(id) {
-    return this.removePreKey(id);
-  }
-  // libsignal SignedPreKeyStore
-  async saveSignedPreKey(id, record) {
-    this.signedPreKeys.set(id, Buffer.from(record.serialize()));
-    this.signedPreKeyId = id;
-    this.saveToFile();
-  }
-  async _saveSignedPreKey(id, record) {
-    return this.saveSignedPreKey(id, import_libsignal_client2.SignedPreKeyRecord._fromNativeHandle(record));
-  }
-  async getSignedPreKey(id) {
-    logger.debug("DeviceStore", `getSignedPreKey called for ID: ${id} (type: ${typeof id})`);
-    logger.debug("DeviceStore", `Current signedPreKeys IDs:`, Array.from(this.signedPreKeys.keys()));
-    const bytes = this.signedPreKeys.get(id);
-    if (!bytes) {
-      logger.debug("DeviceStore", `Key ${id} not found in map.`);
-      if (id === this.signedPreKeyId && this.signedPreKeyPriv && this.signedPreKeySig) {
-        logger.debug("DeviceStore", `Using fallback for key ${id}`);
-        const priv = import_libsignal_client2.PrivateKey.deserialize(u8(this.signedPreKeyPriv));
-        return import_libsignal_client2.SignedPreKeyRecord.new(
-          this.signedPreKeyId,
-          0,
-          priv.getPublicKey(),
-          priv,
-          u8(this.signedPreKeySig)
-        );
-      }
-      throw new Error(`SignedPreKey ${id} not found`);
-    }
-    return import_libsignal_client2.SignedPreKeyRecord.deserialize(u8(bytes));
-  }
-  async _getSignedPreKey(id) {
-    const r = await this.getSignedPreKey(id);
-    return r._nativeHandle;
-  }
-  // libsignal SenderKeyStore
-  async saveSenderKey(senderAddress, distributionId, record) {
-    const key = `${senderAddress.toString()}::${distributionId}`;
-    logger.debug("DeviceStore", `saveSenderKey: ${key}`);
-    this.senderKeys.set(key, record.serialize());
-    this.saveToFile();
-  }
-  async _saveSenderKey(sender, distributionId, record) {
-    return this.saveSenderKey(
-      import_libsignal_client2.ProtocolAddress._fromNativeHandle(sender),
-      distributionId.toString(),
-      import_libsignal_client2.SenderKeyRecord._fromNativeHandle(record)
-    );
-  }
-  async getSenderKey(senderAddress, distributionId) {
-    const key = `${senderAddress.toString()}::${distributionId}`;
-    const bytes = this.senderKeys.get(key);
-    logger.debug("DeviceStore", `getSenderKey: ${key}, found=${!!bytes}`);
-    if (!bytes) return null;
-    return import_libsignal_client2.SenderKeyRecord.deserialize(Buffer.from(bytes));
-  }
-  listSenderKeyDistributionIds(senderAddress) {
-    const prefix = `${senderAddress.toString()}::`;
-    const distributionIds = [];
-    for (const key of this.senderKeys.keys()) {
-      const keyString = String(key);
-      if (keyString.startsWith(prefix)) {
-        distributionIds.push(keyString.slice(prefix.length));
-      }
-    }
-    return distributionIds;
-  }
-  async _getSenderKey(sender, distributionId) {
-    const r = await this.getSenderKey(
-      import_libsignal_client2.ProtocolAddress._fromNativeHandle(sender),
-      distributionId.toString()
-    );
-    return r ? r._nativeHandle : null;
-  }
-  // libsignal KyberPreKeyStore (Memory only - Messenger doesn't use Kyber)
-  async saveKyberPreKey(id, record) {
-    this.kyberKeys.set(id, Buffer.from(record.serialize()));
-  }
-  async _saveKyberPreKey(id, record) {
-    return this.saveKyberPreKey(id, import_libsignal_client2.KyberPreKeyRecord._fromNativeHandle(record));
-  }
-  async getKyberPreKey(id) {
-    const data = this.kyberKeys.get(id);
-    if (!data) throw new Error(`Kyber pre-key ${id} not found`);
-    return import_libsignal_client2.KyberPreKeyRecord.deserialize(u8(data));
-  }
-  async _getKyberPreKey(id) {
-    const r = await this.getKyberPreKey(id);
-    return r._nativeHandle;
-  }
-  async markKyberPreKeyUsed(id) {
-    this.kyberKeys.delete(id);
-  }
-  async _markKyberPreKeyUsed(id) {
-    return this.markKyberPreKeyUsed(id);
-  }
-  // Convenience: build IdentityKeyPair for libsignal operations
-  async getIdentityKeyPair() {
-    const priv = await this.getIdentityKey();
-    return new import_libsignal_client2.IdentityKeyPair(priv.getPublicKey(), priv);
-  }
-  /** Get a fresh unused prekey ID and bump the counter */
-  allocPreKeyId() {
-    return this.nextPreKeyId++;
-  }
-  /** True if store has an established session for this address */
-  hasSession(address) {
-    return this.sessions.has(address);
-  }
-  getPreKeyCount() {
-    return this.preKeys.size;
-  }
-};
-
-// src/e2ee/media/media-crypto.ts
-var import_node_crypto6 = require("node:crypto");
-var MediaType = {
-  image: "WhatsApp Image Keys",
-  video: "WhatsApp Video Keys",
-  audio: "WhatsApp Audio Keys",
-  document: "WhatsApp Document Keys",
-  sticker: "WhatsApp Image Keys",
-  // same as image
-  history: "WhatsApp History Keys",
-  appstate: "WhatsApp App State Keys"
-};
-var MmsType = {
-  image: "image",
-  video: "video",
-  audio: "ptt",
-  // Messenger only allows PTT (push-to-talk), not generic audio
-  document: "document",
-  sticker: "image",
-  history: "md-msg-hist",
-  appstate: "md-app-state"
-};
-function expandMediaKey(mediaKey, type) {
-  const info = MediaType[type];
-  const expanded = Buffer.from(
-    (0, import_node_crypto6.hkdfSync)("sha256", mediaKey, Buffer.alloc(0), info, 112)
-  );
-  return {
-    iv: expanded.subarray(0, 16),
-    cipherKey: expanded.subarray(16, 48),
-    macKey: expanded.subarray(48, 80),
-    refKey: expanded.subarray(80, 112)
-  };
-}
-function encryptMedia(plaintext, type) {
-  const mediaKey = (0, import_node_crypto6.randomBytes)(32);
-  const { iv, cipherKey, macKey } = expandMediaKey(mediaKey, type);
-  const cipher = (0, import_node_crypto6.createCipheriv)("aes-256-cbc", cipherKey, iv);
-  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const mac = (0, import_node_crypto6.createHmac)("sha256", macKey).update(iv).update(ciphertext).digest().subarray(0, 10);
-  const dataToUpload = Buffer.concat([ciphertext, mac]);
-  return {
-    mediaKey,
-    fileSHA256: Buffer.from((0, import_node_crypto6.createHash)("sha256").update(plaintext).digest()),
-    fileEncSHA256: Buffer.from((0, import_node_crypto6.createHash)("sha256").update(dataToUpload).digest()),
-    fileLength: plaintext.length,
-    dataToUpload
-  };
-}
-var MEDIA_MAC_LENGTH = 10;
-function decryptMedia(opts) {
-  const { data, mediaKey, type, fileSHA256: expectedFileSHA256, fileEncSHA256: expectedFileEncSHA256 } = opts;
-  if (data.length <= MEDIA_MAC_LENGTH) {
-    throw new Error(`Media data too short (${data.length} bytes)`);
-  }
-  if (expectedFileEncSHA256) {
-    const actual = (0, import_node_crypto6.createHash)("sha256").update(data).digest();
-    if (!actual.equals(expectedFileEncSHA256)) {
-      throw new Error("Invalid media enc SHA256 - data corrupted or tampered");
-    }
-  }
-  const ciphertext = data.subarray(0, -MEDIA_MAC_LENGTH);
-  const mac = data.subarray(-MEDIA_MAC_LENGTH);
-  const { iv, cipherKey, macKey } = expandMediaKey(mediaKey, type);
-  const expectedMac = (0, import_node_crypto6.createHmac)("sha256", macKey).update(iv).update(ciphertext).digest().subarray(0, MEDIA_MAC_LENGTH);
-  if (!expectedMac.equals(mac)) {
-    throw new Error("Invalid media HMAC - data corrupted or wrong key");
-  }
-  const decipher = (0, import_node_crypto6.createDecipheriv)("aes-256-cbc", cipherKey, iv);
-  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  if (expectedFileSHA256) {
-    const actual = (0, import_node_crypto6.createHash)("sha256").update(plaintext).digest();
-    if (!actual.equals(expectedFileSHA256)) {
-      throw new Error("Invalid media SHA256 - file corrupted after decryption");
-    }
-  }
-  return plaintext;
-}
-
-// src/e2ee/signal/signal-manager.ts
-var import_libsignal_client5 = require("@signalapp/libsignal-client");
-var import_node_crypto7 = require("node:crypto");
-
-// src/e2ee/signal/prekey-manager.ts
-var import_libsignal_client3 = require("@signalapp/libsignal-client");
-var WANTED_PREKEY_COUNT = 50;
-var MIN_PREKEY_COUNT = 5;
-var u82 = (b) => Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength);
-async function generatePreKeys(store, count = WANTED_PREKEY_COUNT) {
-  const result = [];
-  for (let i = 0; i < count; i++) {
-    const id = store.allocPreKeyId();
-    const priv = import_libsignal_client3.PrivateKey.generate();
-    const record = import_libsignal_client3.PreKeyRecord.new(id, priv.getPublicKey(), priv);
-    await store.savePreKey(id, record);
-    result.push({ id, record });
-  }
-  return result;
-}
-async function generateSignedPreKey(store) {
-  const identityPriv = await store.getIdentityKey();
-  const priv = import_libsignal_client3.PrivateKey.generate();
-  const pub = priv.getPublicKey();
-  const sig = identityPriv.sign(pub.serialize());
-  const id = store.signedPreKeyId + 1;
-  const record = import_libsignal_client3.SignedPreKeyRecord.new(id, Date.now(), pub, priv, u82(sig));
-  await store.saveSignedPreKey(id, record);
-  return record;
-}
-function buildPreKeyBundle(raw) {
-  const identityKey = PublicKey_deserialize(raw.identityKey);
-  const spkPub = PublicKey_deserialize(raw.signedPreKey.publicKey);
-  let kyberPub = null;
-  let kyberSig = null;
-  let kyberKeyId = null;
-  if (raw.kyberPreKey) {
-    kyberPub = import_libsignal_client3.KEMPublicKey.deserialize(u82(raw.kyberPreKey.publicKey));
-    kyberSig = u82(raw.kyberPreKey.signature);
-    kyberKeyId = raw.kyberPreKey.keyId;
-  }
-  if (raw.preKey) {
-    const pkPub = PublicKey_deserialize(raw.preKey.publicKey);
-    return import_libsignal_client3.PreKeyBundle.new(
-      raw.registrationId,
-      raw.deviceId,
-      raw.preKey.keyId,
-      pkPub,
-      raw.signedPreKey.keyId,
-      spkPub,
-      u82(raw.signedPreKey.signature),
-      identityKey,
-      kyberKeyId,
-      kyberPub,
-      kyberSig
-    );
-  }
-  return import_libsignal_client3.PreKeyBundle.new(
-    raw.registrationId,
-    raw.deviceId,
-    null,
-    null,
-    raw.signedPreKey.keyId,
-    spkPub,
-    u82(raw.signedPreKey.signature),
-    identityKey,
-    kyberKeyId,
-    kyberPub,
-    kyberSig
-  );
-}
-function PublicKey_deserialize(bytes) {
-  return import_libsignal_client3.PublicKey.deserialize(u82(bytes));
-}
-
-// src/e2ee/facebook/facebook-protocol-utils.ts
-var import_crypto = require("crypto");
-var import_libsignal_client4 = require("@signalapp/libsignal-client");
-function encodeVarint(v) {
-  const res = [];
-  while (v >= 128) {
-    res.push(v % 128 | 128);
-    v = Math.floor(v / 128);
-  }
-  res.push(v);
-  return Buffer.from(res);
-}
-function decodeVarint(buf, pos) {
-  let value = 0;
-  let shift = 1;
-  let length = 0;
-  while (true) {
-    const byte = buf[pos + length];
-    if (byte === void 0) throw new Error("Unexpected EOF in varint");
-    value += (byte & 127) * shift;
-    length++;
-    if (!(byte & 128)) break;
-    shift *= 128;
-    if (length > 10) throw new Error("Varint too long");
-  }
-  return { value, length };
-}
-function uuidStringify(buf) {
-  const hex = Buffer.from(buf).toString("hex");
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20, 32)
-  ].join("-");
-}
-function uuidParse(uuid) {
-  return Buffer.from(uuid.replace(/-/g, ""), "hex");
-}
-function getMockPrivateKey(jid) {
-  const hash = (0, import_crypto.createHash)("sha256").update(`MOCK_SIG_KEY:${jid}`).digest();
-  return import_libsignal_client4.PrivateKey.deserialize(hash);
-}
-function stableDistributionId(groupJid, senderJid) {
-  const raw = `${groupJid}:${senderJid}`;
-  const bytes = Buffer.alloc(16);
-  for (let i = 0; i < raw.length && i < 16; i++) {
-    bytes[i] = raw.charCodeAt(i) & 255;
-  }
-  bytes[6] = bytes[6] & 15 | 64;
-  bytes[8] = bytes[8] & 63 | 128;
-  return uuidStringify(bytes);
-}
-function parseFBProtobufSKMSG(buf) {
-  let pos = 0;
-  let id = 0;
-  let iteration = 0;
-  let ciphertext = Buffer.alloc(0);
-  try {
-    while (pos < buf.length) {
-      const { value: tagValue, length: tagLen } = decodeVarint(buf, pos);
-      pos += tagLen;
-      const field = tagValue >> 3;
-      if (field === 1) {
-        const { value, length } = decodeVarint(buf, pos);
-        id = value;
-        pos += length;
-      } else if (field === 2) {
-        const { value, length } = decodeVarint(buf, pos);
-        iteration = value;
-        pos += length;
-      } else if (field === 3) {
-        const { value, length } = decodeVarint(buf, pos);
-        pos += length;
-        ciphertext = buf.slice(pos, pos + value);
-        pos += value;
-      } else {
-        const tag = tagValue & 7;
-        if (tag === 0) {
-          const { length } = decodeVarint(buf, pos);
-          pos += length;
-        } else if (tag === 2) {
-          const { value, length } = decodeVarint(buf, pos);
-          pos += length + value;
-        } else break;
-      }
-    }
-    return { id, iteration, ciphertext };
-  } catch (e) {
-    return null;
-  }
-}
-function wrapAsSignalSKMSG(params) {
-  const { distributionId, id, iteration, ciphertext, senderJid } = params;
-  const uuidBuf = uuidParse(distributionId);
-  const protoChunks = [
-    Buffer.from([10, 16]),
-    uuidBuf,
-    // Tag 1 (distributionId)
-    Buffer.from([16]),
-    encodeVarint(id),
-    // Tag 2 (id)
-    Buffer.from([24]),
-    encodeVarint(iteration),
-    // Tag 3 (iteration)
-    Buffer.from([34]),
-    encodeVarint(ciphertext.length),
-    ciphertext
-    // Tag 4 (ct)
-  ];
-  const protobuf2 = Buffer.concat(protoChunks);
-  const header = Buffer.from([51]);
-  const toSign = Buffer.concat([header, protobuf2]);
-  const privKey = getMockPrivateKey(senderJid);
-  const signature = privKey.sign(toSign);
-  return Buffer.concat([toSign, signature]);
-}
-
-// src/e2ee/signal/signal-manager.ts
-var u83 = (b) => {
-  if (!b) return Buffer.alloc(0);
-  return Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength);
-};
-function jidToAddress(jid) {
-  const [userPartRaw = jid, server = ""] = jid.split("@");
-  if (server === "msgr") {
-    const colonIdx = userPartRaw.indexOf(":");
-    const dotIdx = userPartRaw.indexOf(".");
-    const userEnd = dotIdx !== -1 ? dotIdx : colonIdx !== -1 ? colonIdx : userPartRaw.length;
-    const user2 = userPartRaw.slice(0, userEnd) || userPartRaw;
-    const rawDevice = colonIdx !== -1 ? userPartRaw.slice(colonIdx + 1) : dotIdx !== -1 ? userPartRaw.slice(dotIdx + 1) : "0";
-    const device2 = Number(rawDevice) || 0;
-    return import_libsignal_client5.ProtocolAddress.new(user2, device2);
-  }
-  const [userAndAgent = jid, rawDevicePart = ""] = userPartRaw.split(":");
-  const [user = jid, rawAgentPart = ""] = userAndAgent.split(".");
-  const signalUser = rawAgentPart ? `${user}_${rawAgentPart}` : user;
-  const device = rawDevicePart ? Number(rawDevicePart) : 0;
-  return import_libsignal_client5.ProtocolAddress.new(signalUser, device);
-}
-function legacyJidToAddress(jid) {
-  const [userPart] = jid.split("@");
-  const [userAndAgent = jid, rawDevicePart = ""] = (userPart ?? jid).split(":");
-  const [user = jid, rawAgentPart = ""] = userAndAgent.split(".");
-  const signalUser = rawAgentPart ? `${user}_${rawAgentPart}` : user;
-  const device = rawDevicePart ? Number(rawDevicePart) : 0;
-  return import_libsignal_client5.ProtocolAddress.new(signalUser, device);
-}
-function addressCandidatesForJid(jid) {
-  const candidates = [jidToAddress(jid), legacyJidToAddress(jid)];
-  const seen = /* @__PURE__ */ new Set();
-  return candidates.filter((addr) => {
-    const key = addr.toString();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-function listSenderKeyDistributionIds(store, senderAddr) {
-  const list = store.listSenderKeyDistributionIds;
-  return typeof list === "function" ? list.call(store, senderAddr) : [];
-}
-async function establishSession(store, recipient, rawBundle) {
-  const bundle = buildPreKeyBundle(rawBundle);
-  await (0, import_libsignal_client5.processPreKeyBundle)(bundle, recipient, store, store);
-}
-async function encryptDM(store, recipient, selfAddress, plaintext) {
-  const cipherMsg = await (0, import_libsignal_client5.signalEncrypt)(u83(plaintext), recipient, store, store);
-  const type = cipherMsg.type() === import_libsignal_client5.CiphertextMessageType.Whisper ? "msg" : "pkmsg";
-  return { type, ciphertext: cipherMsg.serialize() };
-}
-async function decryptDM(store, sender, ciphertext) {
-  const msg = import_libsignal_client5.SignalMessage.deserialize(u83(ciphertext));
-  return Buffer.from(await (0, import_libsignal_client5.signalDecrypt)(msg, sender, store, store));
-}
-async function decryptDMPreKey(store, sender, selfAddress, ciphertext) {
-  const msg = import_libsignal_client5.PreKeySignalMessage.deserialize(u83(ciphertext));
-  return Buffer.from(
-    await (0, import_libsignal_client5.signalDecryptPreKey)(msg, sender, store, store, store, store, store)
-  );
-}
-async function createSenderKeyDistributionMessage(store, groupJid, senderJid) {
-  const distributionId = (0, import_node_crypto7.randomUUID)();
-  const senderAddr = jidToAddress(senderJid);
-  const skdm = await import_libsignal_client5.SenderKeyDistributionMessage.create(senderAddr, distributionId, store);
-  return { skdm, distributionId };
-}
-async function processSKDM(store, senderJid, skdmBytes, groupJid) {
-  const senderAddr = jidToAddress(senderJid);
-  const buf = u83(skdmBytes);
-  const processAndAlias = async (skdm) => {
-    const distributionId = String(skdm.distributionId());
-    await (0, import_libsignal_client5.processSenderKeyDistributionMessage)(senderAddr, skdm, store);
-    if (groupJid) {
-      const stableId = stableDistributionId(groupJid, senderJid);
-      if (stableId !== distributionId) {
-        const record = await store.getSenderKey(senderAddr, distributionId);
-        if (record) {
-          await store.saveSenderKey(senderAddr, stableId, record);
-          logger.debug("signal-manager", `Aliased sender key ${distributionId} -> ${stableId} for ${senderJid} in ${groupJid}`);
-        }
-      }
-    }
-  };
-  try {
-    await processAndAlias(import_libsignal_client5.SenderKeyDistributionMessage.deserialize(buf));
-    return;
-  } catch (primaryErr) {
-    if (buf[0] === 51 && buf.length > 1) {
-      await processAndAlias(import_libsignal_client5.SenderKeyDistributionMessage.deserialize(buf.slice(1)));
-      return;
-    }
-    throw primaryErr;
-  }
-}
-async function encryptGroup(store, groupJid, senderJid, plaintext, distributionId) {
-  const activeDistributionId = distributionId ?? (0, import_node_crypto7.randomUUID)();
-  const senderAddr = jidToAddress(senderJid);
-  const cipherMsg = await (0, import_libsignal_client5.groupEncrypt)(senderAddr, activeDistributionId, store, u83(plaintext));
-  const buf = u83(cipherMsg.serialize());
-  if (buf && buf.length > 0 && buf[0] === 51) {
-    try {
-      const parsed = parseFBProtobufSKMSG(buf.slice(1));
-      if (parsed) {
-        const wrapped = wrapAsSignalSKMSG({ distributionId: activeDistributionId, id: parsed.id, iteration: parsed.iteration, ciphertext: parsed.ciphertext, senderJid });
-        return wrapped;
-      }
-      if (buf.length >= 21 && buf[1] !== 8) {
-        const distId = uuidStringify(buf.slice(1, 17));
-        const id = buf.readUInt32BE(17);
-        const iteration = 0;
-        const ct = buf.slice(21);
-        const wrapped = wrapAsSignalSKMSG({ distributionId: distId, id, iteration, ciphertext: ct, senderJid });
-        return wrapped;
-      }
-    } catch (e) {
-    }
-  }
-  return buf;
-}
-async function decryptGroup(store, senderJid, ciphertext, groupJid) {
-  const senderAddrs = addressCandidatesForJid(senderJid);
-  const senderAddr = senderAddrs[0];
-  let buf = u83(ciphertext);
-  let activeDistributionId;
-  let rewrapInfo = null;
-  if (buf[0] === 51) {
-    try {
-      const msg = import_libsignal_client5.SenderKeyMessage.deserialize(buf);
-      activeDistributionId = String(msg.distributionId());
-    } catch (e) {
-      logger.debug("signal-manager", `Re-encoding Facebook-style SKMSG from ${senderJid}`);
-      let id, iteration, ct, distId;
-      if (buf.length >= 21 && buf[1] !== 8) {
-        distId = uuidStringify(buf.slice(1, 17));
-        id = buf.readUInt32BE(17);
-        iteration = 0;
-        ct = buf.slice(21);
-      } else {
-        const parsed = parseFBProtobufSKMSG(buf.slice(1));
-        if (!parsed) throw new Error("Failed to parse Facebook Protobuf SKMSG");
-        id = parsed.id;
-        iteration = parsed.iteration;
-        ct = parsed.ciphertext;
-        distId = stableDistributionId(groupJid || "unknown", senderJid);
-      }
-      activeDistributionId = distId;
-      rewrapInfo = { id, iteration, ciphertext: ct };
-      buf = wrapAsSignalSKMSG({ distributionId: distId, id, iteration, ciphertext: ct, senderJid });
-    }
-  }
-  try {
-    const result = await (0, import_libsignal_client5.groupDecrypt)(senderAddr, store, buf);
-    return Buffer.from(result);
-  } catch (primaryErr) {
-    const tried = /* @__PURE__ */ new Set([`${senderAddr.toString()}::${activeDistributionId ?? "original"}`]);
-    for (const candidateAddr of senderAddrs.slice(1)) {
-      const attemptKey = `${candidateAddr.toString()}::${activeDistributionId ?? "original"}`;
-      if (tried.has(attemptKey)) continue;
-      tried.add(attemptKey);
-      try {
-        const result = await (0, import_libsignal_client5.groupDecrypt)(candidateAddr, store, buf);
-        logger.debug("signal-manager", `groupDecrypt succeeded with legacy sender address ${candidateAddr.toString()}`);
-        return Buffer.from(result);
-      } catch (candidateErr) {
-        logger.debug("signal-manager", `groupDecrypt fallback failed for ${attemptKey}: ${candidateErr.message}`);
-      }
-    }
-    if (rewrapInfo) {
-      for (const candidateAddr of senderAddrs) {
-        for (const distributionId of listSenderKeyDistributionIds(store, candidateAddr)) {
-          const attemptKey = `${candidateAddr.toString()}::${distributionId}`;
-          if (tried.has(attemptKey)) continue;
-          tried.add(attemptKey);
-          const candidateBuf = wrapAsSignalSKMSG({
-            distributionId,
-            id: rewrapInfo.id,
-            iteration: rewrapInfo.iteration,
-            ciphertext: rewrapInfo.ciphertext,
-            senderJid
-          });
-          try {
-            const result = await (0, import_libsignal_client5.groupDecrypt)(candidateAddr, store, candidateBuf);
-            logger.debug("signal-manager", `groupDecrypt succeeded with sender key ${attemptKey}`);
-            return Buffer.from(result);
-          } catch (candidateErr) {
-            logger.debug("signal-manager", `groupDecrypt fallback failed for ${attemptKey}: ${candidateErr.message}`);
-          }
-        }
-      }
-    }
-    logger.error("signal-manager", `groupDecrypt failed: ${primaryErr.message} (op: ${primaryErr.operation})`);
-    throw primaryErr;
-  }
-}
-async function hasSession(store, address) {
-  const record = await store.getSession(address);
-  return record != null;
+  return data;
 }
 
 // src/e2ee/media/media-upload.ts
@@ -2828,7 +5099,7 @@ async function uploadMedia(config, data, fileEncSHA256, mmsType, options) {
     throw new Error("Missing media upload auth token; query media_conn before uploading E2EE media");
   }
   const token = toMediaUploadToken(fileEncSHA256);
-  const maxRetries = (options == null ? void 0 : options.maxRetries) ?? 1;
+  const maxRetries = options?.maxRetries ?? 1;
   let currentConfig = config;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const uploadUrl = `https://${currentConfig.host}/wa-msgr/mms/${mmsType}/${token}?auth=${encodeURIComponent(currentConfig.auth)}&token=${encodeURIComponent(token)}`;
@@ -2859,9 +5130,9 @@ async function uploadMedia(config, data, fileEncSHA256, mmsType, options) {
         objectId: stringField("object_id", "objectID", "objectId")
       };
     }
-    if (resp.status === 401 && attempt < maxRetries && (options == null ? void 0 : options.refreshConfig)) {
-      const body2 = await resp.text().catch(() => "");
-      console.warn(`Media upload 401 (attempt ${attempt + 1}), refreshing config...`, body2.slice(0, 200));
+    if (resp.status === 401 && attempt < maxRetries && options?.refreshConfig) {
+      await resp.text().catch(() => "");
+      logger.debug("mediaUpload", `Media upload 401 (attempt ${attempt + 1}), refreshing config...`);
       currentConfig = await options.refreshConfig();
       if (!currentConfig.auth) {
         throw new Error("Media upload refresh returned empty auth token");
@@ -3080,11 +5351,38 @@ var E2EEClient = class {
    */
   async encryptAndUploadMedia(uploadConfig, data, type, mimeType, refreshConfig) {
     const mmsTypeStr = MmsType[type];
-    const encrypted = encryptMedia(data, type);
+    const trimmedData = type === "image" ? trimPngTrailingData(data) : data;
+    let plainData = trimmedData;
+    let reportedFileLength;
+    if (type === "image" && isPng(trimmedData)) {
+      const jpeg = transcodePngToJpeg(trimmedData);
+      if (jpeg) {
+        plainData = jpeg;
+        reportedFileLength = trimmedData.length;
+      }
+    }
+    const encrypted = encryptMedia(plainData, type);
     const uploaded = await uploadMedia(uploadConfig, encrypted.dataToUpload, encrypted.fileEncSHA256, mmsTypeStr, {
       refreshConfig
     });
     const mediaKeyTimestamp = Math.floor(Date.now() / 1e3);
+    const probed = type === "image" ? probeImageSize(plainData) : void 0;
+    let scanFields;
+    if (type === "image") {
+      const scanLengths = jpegScanLengths(plainData);
+      if (scanLengths) {
+        const { iv, macKey } = expandMediaKey(encrypted.mediaKey, "image");
+        scanFields = {
+          scanLengths,
+          scansSidecar: computeScansSidecar(encrypted.dataToUpload, iv, macKey, scanLengths)
+        };
+      }
+    }
+    let streamingSidecar;
+    if (type === "video") {
+      const { iv, macKey } = expandMediaKey(encrypted.mediaKey, "video");
+      streamingSidecar = computeStreamingSidecar(encrypted.dataToUpload, iv, macKey);
+    }
     return {
       mediaKey: encrypted.mediaKey,
       fileSHA256: encrypted.fileSHA256,
@@ -3096,12 +5394,15 @@ var E2EEClient = class {
       mediaFields: {
         mimeType,
         fileSHA256: encrypted.fileSHA256,
-        fileLength: encrypted.fileLength,
+        fileLength: reportedFileLength ?? encrypted.fileLength,
         mediaKey: encrypted.mediaKey,
         fileEncSHA256: encrypted.fileEncSHA256,
         directPath: uploaded.directPath,
         objectId: uploaded.objectId,
-        mediaKeyTimestamp
+        mediaKeyTimestamp,
+        ...probed ? { width: probed.width, height: probed.height } : {},
+        ...scanFields ?? {},
+        ...streamingSidecar ? { streamingSidecar } : {}
       }
     };
   }
@@ -3112,24 +5413,31 @@ var E2EEClient = class {
   buildAudioMessage = encodeAudioMessage;
   buildDocumentMessage = encodeDocumentMessage;
   buildStickerMessage = encodeStickerMessage;
+  buildReferenceStickerMessage = encodeReferenceStickerMessage;
   buildReactionMessage = encodeReactionMessage;
   buildEditMessage = encodeEditMessage;
+  buildLocationXMA = encodeLocationXMA;
+  buildLocationPreviewTransport = encodeLocationPreviewTransport;
   buildRevokeMessage = encodeRevokeMessage;
   buildMessageApplication = encodeMessageApplication;
+  buildArmadilloMessageApplication = encodeArmadilloMessageApplication;
+  buildRavenImageMessage = encodeRavenImageMessage;
+  buildRavenVideoMessage = encodeRavenVideoMessage;
   buildMessageTransport = encodeMessageTransport;
 };
 
 // src/e2ee/transport/noise/noise-socket.ts
-var import_node_events2 = require("node:events");
-var import_node_fs2 = require("node:fs");
+var import_node_events2 = require("events");
+var import_node_fs2 = require("fs");
 var import_ws = __toESM(require("ws"), 1);
 
 // src/e2ee/transport/noise/noise-handshake.ts
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto16 = require("crypto");
+var import_node_zlib3 = require("zlib");
 var SPKI_HEADER = Buffer.from("302a300506032b656e032100", "hex");
 var PKCS8_HEADER = Buffer.from("302e020100300506032b656e04220420", "hex");
 function generateX25519() {
-  const { privateKey, publicKey } = (0, import_node_crypto8.generateKeyPairSync)("x25519");
+  const { privateKey, publicKey } = (0, import_node_crypto16.generateKeyPairSync)("x25519");
   const privRaw = privateKey.export({ type: "pkcs8", format: "der" });
   const pubRaw = publicKey.export({ type: "spki", format: "der" });
   return {
@@ -3138,14 +5446,14 @@ function generateX25519() {
   };
 }
 function getX25519PublicKey(privKeyRaw) {
-  const priv = (0, import_node_crypto8.createPrivateKey)({ key: Buffer.concat([PKCS8_HEADER, privKeyRaw]), format: "der", type: "pkcs8" });
-  const pubDer = (0, import_node_crypto8.createPublicKey)(priv).export({ type: "spki", format: "der" });
+  const priv = (0, import_node_crypto16.createPrivateKey)({ key: Buffer.concat([PKCS8_HEADER, privKeyRaw]), format: "der", type: "pkcs8" });
+  const pubDer = (0, import_node_crypto16.createPublicKey)(priv).export({ type: "spki", format: "der" });
   return Buffer.from(pubDer.subarray(pubDer.length - 32));
 }
 function x25519DH(privKeyRaw, pubKeyRaw) {
-  const pub = (0, import_node_crypto8.createPublicKey)({ key: Buffer.concat([SPKI_HEADER, pubKeyRaw]), format: "der", type: "spki" });
-  const priv = (0, import_node_crypto8.createPrivateKey)({ key: Buffer.concat([PKCS8_HEADER, privKeyRaw]), format: "der", type: "pkcs8" });
-  return (0, import_node_crypto8.diffieHellman)({ privateKey: priv, publicKey: pub });
+  const pub = (0, import_node_crypto16.createPublicKey)({ key: Buffer.concat([SPKI_HEADER, pubKeyRaw]), format: "der", type: "spki" });
+  const priv = (0, import_node_crypto16.createPrivateKey)({ key: Buffer.concat([PKCS8_HEADER, privKeyRaw]), format: "der", type: "pkcs8" });
+  return (0, import_node_crypto16.diffieHellman)({ privateKey: priv, publicKey: pub });
 }
 var WA_CERT_PUB_KEY = Buffer.from(
   "142375574d0a587166aae71ebe516437c4a28b73e3695c6ce1f7f9545da8ee6b",
@@ -3172,13 +5480,13 @@ var NoiseHandshakeState = class {
     this.mixHash(header);
   }
   sha256(data) {
-    return Buffer.from((0, import_node_crypto8.createHash)("sha256").update(data).digest());
+    return Buffer.from((0, import_node_crypto16.createHash)("sha256").update(data).digest());
   }
   mixHash(data) {
     this.h = this.sha256(Buffer.concat([this.h, data]));
   }
   mixKey(input) {
-    const expanded = Buffer.from((0, import_node_crypto8.hkdfSync)("sha256", input, this.ck, "", 64));
+    const expanded = Buffer.from((0, import_node_crypto16.hkdfSync)("sha256", input, this.ck, "", 64));
     this.ck = expanded.subarray(0, 32);
     this.k = expanded.subarray(32, 64);
     this.n = 0;
@@ -3191,7 +5499,7 @@ var NoiseHandshakeState = class {
   encrypt(plaintext) {
     if (!this.k) throw new Error("No key set in Noise state");
     const nonce = this.buildNonce(this.n++);
-    const cipher = (0, import_node_crypto8.createCipheriv)("aes-256-gcm", this.k, nonce);
+    const cipher = (0, import_node_crypto16.createCipheriv)("aes-256-gcm", this.k, nonce);
     cipher.setAAD(this.h);
     const enc = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
     this.mixHash(enc);
@@ -3204,7 +5512,7 @@ var NoiseHandshakeState = class {
     const tag = ciphertext.subarray(-16);
     const body = ciphertext.subarray(0, -16);
     try {
-      const decipher = (0, import_node_crypto8.createDecipheriv)("aes-256-gcm", this.k, nonce);
+      const decipher = (0, import_node_crypto16.createDecipheriv)("aes-256-gcm", this.k, nonce);
       decipher.setAAD(this.h);
       decipher.setAuthTag(tag);
       const plain = Buffer.concat([decipher.update(body), decipher.final()]);
@@ -3220,7 +5528,7 @@ var NoiseHandshakeState = class {
   }
   /** Derive final send/recv keys from the completed handshake */
   finish() {
-    const expanded = Buffer.from((0, import_node_crypto8.hkdfSync)("sha256", Buffer.alloc(0), this.ck, Buffer.alloc(0), 64));
+    const expanded = Buffer.from((0, import_node_crypto16.hkdfSync)("sha256", Buffer.alloc(0), this.ck, Buffer.alloc(0), 64));
     return {
       sendKey: expanded.subarray(0, 32),
       recvKey: expanded.subarray(32, 64)
@@ -3257,7 +5565,7 @@ var EncryptedFrameSocket = class {
   }
   encryptFrame(plaintext) {
     const nonce = this.buildNonce(this.sendCounter++);
-    const cipher = (0, import_node_crypto8.createCipheriv)("aes-256-gcm", this.sendKey, nonce);
+    const cipher = (0, import_node_crypto16.createCipheriv)("aes-256-gcm", this.sendKey, nonce);
     const enc = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
     const header = Buffer.alloc(3);
     header.writeUIntBE(enc.length, 0, 3);
@@ -3272,7 +5580,7 @@ var EncryptedFrameSocket = class {
     const nonce = this.buildNonce(this.recvCounter++);
     const tag = data.subarray(-16);
     const body = data.subarray(0, -16);
-    const decipher = (0, import_node_crypto8.createDecipheriv)("aes-256-gcm", this.recvKey, nonce);
+    const decipher = (0, import_node_crypto16.createDecipheriv)("aes-256-gcm", this.recvKey, nonce);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(body), decipher.final()]);
   }
@@ -3304,7 +5612,6 @@ var EncryptedFrameSocket = class {
   }
 };
 async function doHandshake(ws, noiseKeyPriv, clientPayload) {
-  var _a2, _b;
   const state = new NoiseHandshakeState(NOISE_START_PATTERN, WA_HEADER);
   const eph = generateX25519();
   const ephPriv = eph.priv;
@@ -3324,7 +5631,7 @@ async function doHandshake(ws, noiseKeyPriv, clientPayload) {
   logger.debug("debug", `ServerEphPub:  ${serverEphPub.toString("hex")}`);
   state.mixHash(serverEphPub);
   state.mixSharedSecretIntoKey(ephPriv, serverEphPub);
-  logger.debug("debug", `After ServerHello mix: k=${(_a2 = state["k"]) == null ? void 0 : _a2.toString("hex")}, h=${(_b = state["h"]) == null ? void 0 : _b.toString("hex")}`);
+  logger.debug("debug", `After ServerHello mix: k=${state["k"]?.toString("hex")}, h=${state["h"]?.toString("hex")}`);
   const serverStaticPub = state.decrypt(serverStaticEnc);
   logger.debug("noise-handshake", `Decrypted Server Static Pub: ${serverStaticPub.toString("hex")}`);
   state.mixSharedSecretIntoKey(ephPriv, serverStaticPub);
@@ -3463,9 +5770,9 @@ var FacebookE2EESocket = class extends import_node_events2.EventEmitter {
         if (cookies) this.cookieHeader = cookies;
         const wsUrl = new URL(this.url);
         wsUrl.searchParams.set("cid", "client-" + Date.now());
-        const UserAgentStr = process.env.FCA_E2EE_UA || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
+        const UserAgentStr = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.8103.38 Safari/537.36";
         const wsHeaders = {
-          "Origin": "https://www.messenger.com",
+          "Origin": "https://www.facebook.com",
           "User-Agent": UserAgentStr
         };
         if (this.cookieHeader) {
@@ -3496,13 +5803,11 @@ var FacebookE2EESocket = class extends import_node_events2.EventEmitter {
         });
         const rawWs = {
           send: (data) => {
-            var _a2;
-            if (((_a2 = this.ws) == null ? void 0 : _a2.readyState) === import_ws.default.OPEN) {
+            if (this.ws?.readyState === import_ws.default.OPEN) {
               this.ws.send(data);
             }
           },
           readRaw: (len) => {
-            var _a2;
             const targetLen = len || 0;
             if (targetLen === 0) {
               if (streamLen > 0) return Promise.resolve(readFromBuffer2(streamLen));
@@ -3515,7 +5820,7 @@ var FacebookE2EESocket = class extends import_node_events2.EventEmitter {
             if (streamLen >= targetLen) {
               return Promise.resolve(readFromBuffer2(targetLen));
             }
-            if (((_a2 = this.ws) == null ? void 0 : _a2.readyState) !== import_ws.default.OPEN) {
+            if (this.ws?.readyState !== import_ws.default.OPEN) {
               return Promise.reject(new Error("WebSocket not open"));
             }
             return new Promise((resolve2, reject2) => {
@@ -3524,10 +5829,7 @@ var FacebookE2EESocket = class extends import_node_events2.EventEmitter {
               waitingResolver = resolve2;
             });
           },
-          close: () => {
-            var _a2;
-            return (_a2 = this.ws) == null ? void 0 : _a2.close();
-          }
+          close: () => this.ws?.close()
         };
         this.ws.on("close", () => {
           this.isConnected = false;
@@ -3540,7 +5842,6 @@ var FacebookE2EESocket = class extends import_node_events2.EventEmitter {
           this.emit("disconnected");
         });
         this.ws.on("open", async () => {
-          var _a2;
           try {
             const { socket } = await doHandshake(rawWs, noisePrivKey, authPayload);
             this.noiseSocket = socket;
@@ -3552,7 +5853,7 @@ var FacebookE2EESocket = class extends import_node_events2.EventEmitter {
             this.startHeartbeat();
           } catch (err) {
             reject(err);
-            (_a2 = this.ws) == null ? void 0 : _a2.close();
+            this.ws?.close();
           }
         });
         this.ws.on("error", (ev) => {
@@ -3639,16 +5940,15 @@ var FacebookE2EESocket = class extends import_node_events2.EventEmitter {
     await this.noiseSocket.sendFrame(data);
   }
   close() {
-    var _a2, _b;
     this.isConnected = false;
     this.stopHeartbeat();
-    (_a2 = this.noiseSocket) == null ? void 0 : _a2.close();
-    (_b = this.ws) == null ? void 0 : _b.close();
+    this.noiseSocket?.close();
+    this.ws?.close();
   }
 };
 
 // src/e2ee/transport/dgw/dgw-socket.ts
-var import_node_events3 = require("node:events");
+var import_node_events3 = require("events");
 var import_ws2 = __toESM(require("ws"), 1);
 var FRAME_PING = 9;
 var FRAME_PONG = 10;
@@ -3723,7 +6023,7 @@ var FacebookDGWSocket = class extends import_node_events3.EventEmitter {
   close() {
     this.stopPingLoop();
     for (const ws of Object.values(this.sockets)) {
-      ws == null ? void 0 : ws.close();
+      ws?.close();
     }
     this.sockets = {};
   }
@@ -3789,7 +6089,6 @@ var FacebookDGWSocket = class extends import_node_events3.EventEmitter {
     }
   }
   handleIncomingFrame(kind, buf) {
-    var _a2;
     const parsed = this.parseFrame(buf);
     if (!parsed) {
       this.emit("frame", { kind, rawHex: buf.toString("hex") });
@@ -3803,9 +6102,9 @@ var FacebookDGWSocket = class extends import_node_events3.EventEmitter {
       payloadLength: parsed.payloadLength,
       requiresAck: parsed.requiresAck,
       ackId: parsed.ackId,
-      payloadHexHead: (_a2 = parsed.payload) == null ? void 0 : _a2.subarray(0, 48).toString("hex"),
-      payloadTextHead: payloadPreview == null ? void 0 : payloadPreview.textHead,
-      payloadJson: payloadPreview == null ? void 0 : payloadPreview.json
+      payloadHexHead: parsed.payload?.subarray(0, 48).toString("hex"),
+      payloadTextHead: payloadPreview?.textHead,
+      payloadJson: payloadPreview?.json
     });
     const ws = this.sockets[kind];
     if (!ws || ws.readyState !== import_ws2.default.OPEN) return;
@@ -3904,6 +6203,7 @@ var FacebookDGWSocket = class extends import_node_events3.EventEmitter {
 };
 
 // src/controllers/event-mapper.ts
+var import_node_events4 = require("events");
 var EventMapper = class {
   constructor(eventBus, mediaService, e2eeService) {
     this.eventBus = eventBus;
@@ -3926,7 +6226,7 @@ var EventMapper = class {
         mentions: this.mapMentions(rawEvent)
       };
       const reply = rawEvent.messageReply;
-      if (reply == null ? void 0 : reply.messageID) {
+      if (reply?.messageID) {
         msg.replyTo = {
           messageId: str(reply.messageID),
           senderId: str(reply.senderID),
@@ -4058,6 +6358,9 @@ var EventMapper = class {
       if (Array.isArray(e2eeData.attachments) && e2eeData.attachments.length > 0) data.attachments = e2eeData.attachments;
       if (Array.isArray(e2eeData.mentions) && e2eeData.mentions.length > 0) data.mentions = e2eeData.mentions;
       if (e2eeData.media) data.media = e2eeData.media;
+      if (e2eeData.location) data.location = e2eeData.location;
+      if (e2eeData.viewOnce) data.viewOnce = true;
+      if (e2eeData.ephemeralType) data.ephemeralType = str(e2eeData.ephemeralType);
       if (e2eeData.raw) data.raw = e2eeData.raw;
       if (e2eeData.emoji || e2eeData.reaction) data.reaction = str(e2eeData.emoji || e2eeData.reaction);
       if (e2eeData.targetId) data.targetId = str(e2eeData.targetId);
@@ -4102,6 +6405,21 @@ var EventMapper = class {
       });
       return;
     }
+    if (type === "e2ee_chat_delete" || type === "e2eeChatDelete") {
+      const d = rawEvent.data ?? rawEvent;
+      const chat = this.normalizeE2EEChat(str(d.chatJid || d.threadId));
+      this.emit({
+        type: "e2ee_chat_delete",
+        data: {
+          threadId: chat.threadId,
+          chatJid: chat.chatJid,
+          senderJid: str(d.senderJid),
+          senderId: str(d.senderId),
+          timestampMs: num(d.timestampMs) || now()
+        }
+      });
+      return;
+    }
     this.emit({ type: "raw", data: rawEvent });
   }
   normalizeE2EEKind(value, data) {
@@ -4115,7 +6433,7 @@ var EventMapper = class {
     return "unknown";
   }
   isE2EEMessageKind(value) {
-    return ["text", "image", "video", "audio", "document", "sticker", "reaction", "edit", "revoke", "unknown"].includes(value);
+    return ["text", "image", "video", "audio", "document", "sticker", "location", "reaction", "edit", "revoke", "unknown"].includes(value);
   }
   normalizeE2EEChat(jid) {
     if (!jid) return { threadId: "", chatJid: "", isGroup: false };
@@ -4322,6 +6640,28 @@ var DGWHandler = class {
   }
 };
 
+// src/e2ee/message/metadata-sync.ts
+function extractChatDeletes(appMessage) {
+  const actions = appMessage?.payload?.applicationData?.metadataSync?.actions;
+  if (!Array.isArray(actions)) return [];
+  const deletes = [];
+  for (const action of actions) {
+    const chatAction = action?.chatAction;
+    if (!chatAction?.chatDelete) continue;
+    const rawId = typeof chatAction.chatID === "string" ? chatAction.chatID.trim() : "";
+    if (!rawId) continue;
+    const entry = {
+      chatJid: rawId.includes("@") ? rawId : `${rawId}@msgr`
+    };
+    const ts = Number(action?.actionTimestamp);
+    if (Number.isFinite(ts) && ts > 0) {
+      entry.actionTimestampMs = ts < 1e12 ? Math.trunc(ts) * 1e3 : Math.trunc(ts);
+    }
+    deletes.push(entry);
+  }
+  return deletes;
+}
+
 // src/controllers/e2ee-handler.ts
 var E2EEHandler = class {
   constructor(eventMapper, getSocket, getStore, onRetryReceipt) {
@@ -4338,12 +6678,11 @@ var E2EEHandler = class {
   retryReceipts = /* @__PURE__ */ new Map();
   maxRetryReceiptsPerMessage = 2;
   async handleEncryptedMessage(node, selfUserId, e2eeClient) {
-    var _a2, _b, _c, _d, _e, _f, _g, _h;
     const fromJid = node.attrs.from;
     const participantJid = node.attrs.participant || node.attrs.from;
     const senderJid = participantJid;
     let chatJid = node.attrs.from;
-    const selfDevice = ((_a2 = this.getStore()) == null ? void 0 : _a2.jidDevice) ?? 0;
+    const selfDevice = this.getStore()?.jidDevice ?? 0;
     const selfJid = `${selfUserId}.${selfDevice}@msgr`;
     const participantsNode = Array.isArray(node.content) ? node.content.find((c) => c.tag === "participants") : null;
     let emittedParticipantApp = false;
@@ -4371,9 +6710,9 @@ var E2EEHandler = class {
           if (this.emitTransportApplication(transport, senderJid, participantChatJid, node.attrs.id)) {
             emittedParticipantApp = true;
           }
-          const skdm = (_c = (_b = transport == null ? void 0 : transport.protocol) == null ? void 0 : _b.ancillary) == null ? void 0 : _c.skdm;
-          const gid = (skdm == null ? void 0 : skdm.groupID) || (skdm == null ? void 0 : skdm.groupId) || chatJid;
-          const skBytes = (skdm == null ? void 0 : skdm.axolotlSenderKeyDistributionMessage) || (skdm == null ? void 0 : skdm.skdmBytes);
+          const skdm = transport?.protocol?.ancillary?.skdm;
+          const gid = skdm?.groupID || skdm?.groupId || chatJid;
+          const skBytes = skdm?.axolotlSenderKeyDistributionMessage || skdm?.skdmBytes;
           if (skBytes) {
             logger.info("E2EEHandler", `Processing SKDM from participants node for group ${gid} from ${senderJid}`);
             await e2eeClient.processSenderKeyDistribution(senderJid, skBytes, gid);
@@ -4388,15 +6727,15 @@ var E2EEHandler = class {
         logger.warn("E2EEHandler", `Found ${selfToNodes.length} participant node(s) for self but no SKDM could be processed from ${senderJid}`);
       }
     }
-    const enc = Array.isArray(node.content) ? node.content.find((c) => c.tag === "enc") : ((_d = node.content) == null ? void 0 : _d.tag) === "enc" ? node.content : null;
+    const enc = Array.isArray(node.content) ? node.content.find((c) => c.tag === "enc") : node.content?.tag === "enc" ? node.content : null;
     if (!enc) {
-      const unavailable = Array.isArray(node.content) ? node.content.find((c) => c.tag === "unavailable") : ((_e = node.content) == null ? void 0 : _e.tag) === "unavailable" ? node.content : null;
+      const unavailable = Array.isArray(node.content) ? node.content.find((c) => c.tag === "unavailable") : node.content?.tag === "unavailable" ? node.content : null;
       if (emittedParticipantApp) {
         this.sendAck(node);
         return;
       }
       if (unavailable) {
-        const err = new Error(`unavailable encrypted message${((_f = unavailable.attrs) == null ? void 0 : _f.type) ? `: ${unavailable.attrs.type}` : ""}`);
+        const err = new Error(`unavailable encrypted message${unavailable.attrs?.type ? `: ${unavailable.attrs.type}` : ""}`);
         await this.maybeSendRetryReceipt(node, senderJid, chatJid, err);
         this.eventMapper.emitMappedEvent({
           type: "e2ee_message",
@@ -4437,7 +6776,7 @@ var E2EEHandler = class {
       logger.debug("E2EEHandler", "Decrypted transport:", JSON.stringify(transport, null, 2));
       chatJid = this.chatJidFromTransport(transport, chatJid);
       this.emitTransportApplication(transport, senderJid, chatJid, node.attrs.id);
-      if ((_h = (_g = transport == null ? void 0 : transport.protocol) == null ? void 0 : _g.ancillary) == null ? void 0 : _h.skdm) {
+      if (transport?.protocol?.ancillary?.skdm) {
         const skdm = transport.protocol.ancillary.skdm;
         const gid = skdm.groupID || skdm.groupId || fromJid;
         const skBytes = skdm.axolotlSenderKeyDistributionMessage || skdm.skdmBytes;
@@ -4447,7 +6786,7 @@ var E2EEHandler = class {
       }
       this.sendAck(node);
     } catch (err) {
-      logger.error("E2EEHandler", "Decryption failed:", err);
+      logger.debug("E2EEHandler", "Decryption failed:", err.message);
       await this.maybeSendRetryReceipt(node, senderJid, chatJid, err);
       this.sendAck(node);
       this.eventMapper.emitMappedEvent({
@@ -4506,16 +6845,15 @@ var E2EEHandler = class {
     }
   }
   async sendRetryReceipt(node, senderJid, retryCount) {
-    var _a2;
     const socket = this.getSocket();
     const store = this.getStore();
-    if (!socket || !(store == null ? void 0 : store.registrationId)) return;
+    if (!socket || !store?.registrationId) return;
     const receiptAttrs = {
       id: node.attrs.id,
       to: node.attrs.from,
       type: "retry"
     };
-    if (node.attrs.participant || ((_a2 = node.attrs.from) == null ? void 0 : _a2.endsWith("@g.us"))) {
+    if (node.attrs.participant || node.attrs.from?.endsWith("@g.us")) {
       receiptAttrs.participant = node.attrs.participant || senderJid;
     }
     const retryAttrs = {
@@ -4570,7 +6908,6 @@ var E2EEHandler = class {
     return encodeNode(tag, {}, children);
   }
   async handleReceipt(node) {
-    var _a2;
     const d = {
       type: node.attrs.type || "delivery",
       chat: node.attrs.from || "",
@@ -4579,7 +6916,7 @@ var E2EEHandler = class {
     };
     this.eventMapper.emitMappedEvent({ type: "e2ee_receipt", data: d });
     if (node.attrs.type === "retry") {
-      await ((_a2 = this.onRetryReceipt) == null ? void 0 : _a2.call(this, node));
+      await this.onRetryReceipt?.(node);
     }
   }
   async handleNotification(node) {
@@ -4591,10 +6928,9 @@ var E2EEHandler = class {
     }
   }
   async handleEncryptNotification(node) {
-    var _a2;
     const children = Array.isArray(node.content) ? node.content : node.content ? [node.content] : [];
     const countNode = children.find((child) => child.tag === "count");
-    const value = Number((_a2 = countNode == null ? void 0 : countNode.attrs) == null ? void 0 : _a2.value);
+    const value = Number(countNode?.attrs?.value);
     if (Number.isFinite(value)) {
       logger.info("E2EEHandler", `Server encrypt notification reports ${value} prekeys remaining`);
       if (value < 5) await this.uploadPreKeys(50);
@@ -4608,27 +6944,42 @@ var E2EEHandler = class {
     logger.debug("E2EEHandler", `Unhandled encrypt notification from ${node.attrs.from || "server"}`);
   }
   chatJidFromTransport(transport, fallback) {
-    var _a2;
-    const integral = (_a2 = transport == null ? void 0 : transport.protocol) == null ? void 0 : _a2.integral;
-    const dsm = (integral == null ? void 0 : integral.DSM) || (integral == null ? void 0 : integral.dsm);
-    return (dsm == null ? void 0 : dsm.destinationJID) || (dsm == null ? void 0 : dsm.destinationJid) || fallback;
+    const integral = transport?.protocol?.integral;
+    const dsm = integral?.DSM || integral?.dsm;
+    return dsm?.destinationJID || dsm?.destinationJid || fallback;
   }
   emitTransportApplication(transport, senderJid, chatJid, messageId) {
-    var _a2, _b, _c, _d, _e;
-    const appPayload = (_b = (_a2 = transport == null ? void 0 : transport.payload) == null ? void 0 : _a2.applicationPayload) == null ? void 0 : _b.payload;
+    const appPayload = transport?.payload?.applicationPayload?.payload;
     if (!appPayload) return false;
     const messageApp = decodeMessageApplication(appPayload);
     logger.debug("E2EEHandler", "Decrypted messageApp:", JSON.stringify(messageApp, null, 2));
-    const subProtocol = (_c = messageApp.payload) == null ? void 0 : _c.subProtocol;
+    const subProtocol = messageApp.payload?.subProtocol;
     let appMessage = null;
     let isArmadillo = false;
-    if ((_d = subProtocol == null ? void 0 : subProtocol.consumerMessage) == null ? void 0 : _d.payload) {
+    if (subProtocol?.consumerMessage?.payload) {
       appMessage = decodeConsumerApplication(subProtocol.consumerMessage.payload);
-    } else if ((_e = subProtocol == null ? void 0 : subProtocol.armadillo) == null ? void 0 : _e.payload) {
+    } else if (subProtocol?.armadillo?.payload) {
       appMessage = decodeArmadillo(subProtocol.armadillo.payload);
       isArmadillo = true;
     }
     if (!appMessage) return false;
+    const chatDeletes = extractChatDeletes(appMessage);
+    if (chatDeletes.length > 0) {
+      const senderId = this.parseMessengerJid(senderJid).user;
+      for (const del of chatDeletes) {
+        this.eventMapper.emitMappedEvent({
+          type: "e2ee_chat_delete",
+          data: {
+            threadId: del.chatJid,
+            chatJid: del.chatJid,
+            senderJid,
+            senderId,
+            timestampMs: del.actionTimestampMs ?? now()
+          }
+        });
+      }
+      return true;
+    }
     const normalized = this.normalizeE2EEMessage(appMessage, senderJid, chatJid, messageId, messageApp);
     if (!normalized) return false;
     normalized.isArmadillo = isArmadillo;
@@ -4636,13 +6987,12 @@ var E2EEHandler = class {
     return true;
   }
   handleIQ(node) {
-    var _a2, _b, _c, _d;
     const id = node.attrs.id;
     const xmlns = node.attrs.xmlns;
     const type = node.attrs.type;
     if (xmlns === "urn:xmpp:ping" && type === "get") {
       const pong = encodeIQ({ id, to: node.attrs.from, type: "result" });
-      (_a2 = this.getSocket()) == null ? void 0 : _a2.sendFrame(marshal(pong));
+      this.getSocket()?.sendFrame(marshal(pong));
     }
     logger.debug("E2EEHandler", `Handling IQ: id=${id}, type=${type}, xmlns=${node.attrs.xmlns}`);
     if (type === "result") {
@@ -4655,14 +7005,14 @@ var E2EEHandler = class {
       }
       if (countNode) {
         const count = parseInt(countNode.attrs.value ?? "0");
-        (_b = this.pendingIQs.get(id)) == null ? void 0 : _b.resolve(count);
+        this.pendingIQs.get(id)?.resolve(count);
         this.pendingIQs.delete(id);
         return;
       }
-      (_c = this.pendingIQs.get(id)) == null ? void 0 : _c.resolve(node);
+      this.pendingIQs.get(id)?.resolve(node);
       this.pendingIQs.delete(id);
     } else if (type === "error") {
-      (_d = this.pendingIQs.get(id)) == null ? void 0 : _d.reject(new Error(`IQ Error: ${JSON.stringify(node.content)}`));
+      this.pendingIQs.get(id)?.reject(new Error(`IQ Error: ${JSON.stringify(node.content)}`));
       this.pendingIQs.delete(id);
     }
   }
@@ -4679,17 +7029,34 @@ var E2EEHandler = class {
       }
     }
   }
+  async leaveGroup(groupJid) {
+    const id = `lg-${now()}`;
+    const iq = encodeIQ({ id, to: "g.us", type: "set", xmlns: "w:g2" }, [
+      encodeNode("leave", {}, [
+        encodeNode("group", { id: groupJid }, void 0)
+      ])
+    ]);
+    logger.debug("E2EEHandler", `Sending group leave IQ (id=${id}, group=${groupJid})`);
+    await new Promise((resolve, reject) => {
+      this.pendingIQs.set(id, { resolve: () => resolve(), reject });
+      this.getSocket()?.sendFrame(iq).catch(reject);
+      setTimeout(() => {
+        if (this.pendingIQs.has(id)) {
+          this.pendingIQs.delete(id);
+          reject(new Error("group leave timeout (10s)"));
+        }
+      }, 1e4);
+    });
+  }
   async getMediaUploadConfig() {
-    var _a2, _b, _c;
     const id = `mc-${now()}`;
     const iq = encodeIQ({ id, to: "s.whatsapp.net", type: "set", xmlns: "w:m" }, [
       encodeNode("media_conn", {}, void 0)
     ]);
     logger.debug("E2EEHandler", `Sending media_conn IQ (id=${id})`);
     const res = await new Promise((resolve, reject) => {
-      var _a3;
       this.pendingIQs.set(id, { resolve, reject });
-      (_a3 = this.getSocket()) == null ? void 0 : _a3.sendFrame(iq).catch(reject);
+      this.getSocket()?.sendFrame(iq).catch(reject);
       setTimeout(() => {
         if (this.pendingIQs.has(id)) {
           this.pendingIQs.delete(id);
@@ -4698,8 +7065,8 @@ var E2EEHandler = class {
       }, 1e4);
     });
     const findTag = (node, tag) => {
-      if ((node == null ? void 0 : node.tag) === tag) return node;
-      if (Array.isArray(node == null ? void 0 : node.content)) {
+      if (node?.tag === tag) return node;
+      if (Array.isArray(node?.content)) {
         for (const child of node.content) {
           const found = findTag(child, tag);
           if (found) return found;
@@ -4713,14 +7080,11 @@ var E2EEHandler = class {
       throw new Error("Missing media_conn in response");
     }
     const children = Array.isArray(mediaConn.content) ? mediaConn.content : [];
-    const hosts = children.filter((child) => {
-      var _a3;
-      return child.tag === "host" && ((_a3 = child.attrs) == null ? void 0 : _a3.hostname);
-    }).map((child) => String(child.attrs.hostname));
+    const hosts = children.filter((child) => child.tag === "host" && child.attrs?.hostname).map((child) => String(child.attrs.hostname));
     const host = hosts.at(-1) || process.env.FB_E2EE_MEDIA_UPLOAD_HOST || "rupload.facebook.com";
-    const auth = str((_a2 = mediaConn.attrs) == null ? void 0 : _a2.auth);
-    const ttl = num((_b = mediaConn.attrs) == null ? void 0 : _b.ttl);
-    const authTtl = num((_c = mediaConn.attrs) == null ? void 0 : _c.auth_ttl);
+    const auth = str(mediaConn.attrs?.auth);
+    const ttl = num(mediaConn.attrs?.ttl);
+    const authTtl = num(mediaConn.attrs?.auth_ttl);
     logger.debug("E2EEHandler", `media_conn received: host=${host}, auth=${auth ? `${auth.slice(0, 12)}...` : "(empty)"}, ttl=${ttl}, auth_ttl=${authTtl}`);
     if (!auth) {
       logger.error("E2EEHandler", `media_conn response has no auth attribute. Attrs: ${JSON.stringify(mediaConn.attrs)}`);
@@ -4740,9 +7104,8 @@ var E2EEHandler = class {
       encodeNode("count", {}, void 0)
     ]);
     return new Promise((resolve, reject) => {
-      var _a2;
       this.pendingIQs.set(id, { resolve, reject });
-      (_a2 = this.getSocket()) == null ? void 0 : _a2.sendFrame(iq).catch(reject);
+      this.getSocket()?.sendFrame(iq).catch(reject);
       setTimeout(() => {
         if (this.pendingIQs.has(id)) {
           this.pendingIQs.delete(id);
@@ -4758,9 +7121,8 @@ var E2EEHandler = class {
     ]);
     logger.debug("E2EEHandler", `Sending getGroupParticipants IQ for ${groupJid}, id: ${id}`);
     const res = await new Promise((resolve, reject) => {
-      var _a2;
       this.pendingIQs.set(id, { resolve, reject });
-      (_a2 = this.getSocket()) == null ? void 0 : _a2.sendFrame(iq).catch((err) => {
+      this.getSocket()?.sendFrame(iq).catch((err) => {
         logger.error("E2EEHandler", `Failed to send getGroupParticipants IQ:`, err);
         reject(err);
       });
@@ -4795,9 +7157,8 @@ var E2EEHandler = class {
     ]);
     logger.debug("E2EEHandler", `Sending getDeviceList IQ for ${userJids.length} users, id: ${id}`);
     const res = await new Promise((resolve, reject) => {
-      var _a2;
       this.pendingIQs.set(id, { resolve, reject });
-      (_a2 = this.getSocket()) == null ? void 0 : _a2.sendFrame(iq).catch((err) => {
+      this.getSocket()?.sendFrame(iq).catch((err) => {
         logger.error("E2EEHandler", `Failed to send getDeviceList IQ:`, err);
         reject(err);
       });
@@ -4831,7 +7192,6 @@ var E2EEHandler = class {
     return deviceJids;
   }
   async getPreKeyBundle(jid) {
-    var _a2, _b, _c, _d, _e, _f, _g;
     const id = `pkb-${now()}`;
     const iq = encodeIQ({ id, to: "s.whatsapp.net", type: "get", xmlns: "encrypt" }, [
       encodeNode("key", {}, [
@@ -4839,9 +7199,8 @@ var E2EEHandler = class {
       ])
     ]);
     const res = await new Promise((resolve, reject) => {
-      var _a3;
       this.pendingIQs.set(id, { resolve, reject });
-      (_a3 = this.getSocket()) == null ? void 0 : _a3.sendFrame(iq).catch(reject);
+      this.getSocket()?.sendFrame(iq).catch(reject);
       setTimeout(() => {
         if (this.pendingIQs.has(id)) {
           this.pendingIQs.delete(id);
@@ -4851,8 +7210,8 @@ var E2EEHandler = class {
     });
     logger.debug("E2EEHandler", `getPreKeyBundle response for ${jid}: ${JSON.stringify(res, (k, v) => Buffer.isBuffer(v) ? v.toString("hex") : v)}`);
     const findTag = (node, tag) => {
-      if ((node == null ? void 0 : node.tag) === tag) return node;
-      if (Array.isArray(node == null ? void 0 : node.content)) {
+      if (node?.tag === tag) return node;
+      if (Array.isArray(node?.content)) {
         for (const child of node.content) {
           const found = findTag(child, tag);
           if (found) return found;
@@ -4864,8 +7223,8 @@ var E2EEHandler = class {
     const keyNode = findTag(res, "key");
     if (!userNode) throw new Error(`Missing user node in prekey bundle for ${jid}`);
     if (!keyNode) throw new Error(`Missing key node in prekey bundle for ${jid}`);
-    const registration = (_a2 = findTag(userNode, "registration")) == null ? void 0 : _a2.content;
-    const identity = (_b = findTag(userNode, "identity")) == null ? void 0 : _b.content;
+    const registration = findTag(userNode, "registration")?.content;
+    const identity = findTag(userNode, "identity")?.content;
     const skey = findTag(userNode, "skey");
     const key = findTag(keyNode, "key") || keyNode;
     if (!registration || !identity || !skey) throw new Error(`Missing required prekey components for ${jid}`);
@@ -4885,11 +7244,11 @@ var E2EEHandler = class {
       const parsed = this.parseMessengerJid(deviceJid);
       return Number.isFinite(parsed.device) && parsed.device > 0 ? parsed.device : 1;
     };
-    const signedPreKeyId = (_c = findTag(skey, "id")) == null ? void 0 : _c.content;
-    const signedPreKeyValue = (_d = findTag(skey, "value")) == null ? void 0 : _d.content;
-    const signedPreKeySignature = (_e = findTag(skey, "signature")) == null ? void 0 : _e.content;
-    const preKeyId = (_f = findTag(key, "id")) == null ? void 0 : _f.content;
-    const preKeyValue = (_g = findTag(key, "value")) == null ? void 0 : _g.content;
+    const signedPreKeyId = findTag(skey, "id")?.content;
+    const signedPreKeyValue = findTag(skey, "value")?.content;
+    const signedPreKeySignature = findTag(skey, "signature")?.content;
+    const preKeyId = findTag(key, "id")?.content;
+    const preKeyValue = findTag(key, "value")?.content;
     const hasPreKey = Boolean(findTag(key, "value"));
     const bundle = {
       registrationId: Buffer.isBuffer(registration) && registration.length === 4 ? registration.readUInt32BE(0) : 0,
@@ -4908,7 +7267,6 @@ var E2EEHandler = class {
     return bundle;
   }
   async uploadPreKeys(count) {
-    var _a2;
     const ds = this.getStore();
     if (!ds) throw new Error("DeviceStore not loaded");
     const preKeys = await generatePreKeys(ds, count);
@@ -4927,7 +7285,7 @@ var E2EEHandler = class {
         pubKey: Buffer.from(pk.record.publicKey().getPublicKeyBytes())
       }))
     );
-    await ((_a2 = this.getSocket()) == null ? void 0 : _a2.sendFrame(payload));
+    await this.getSocket()?.sendFrame(payload);
   }
   sendAck(node) {
     const socket = this.getSocket();
@@ -4954,8 +7312,7 @@ var E2EEHandler = class {
     await socket.sendFrame(marshal(cleanIQ));
   }
   normalizeE2EEMessage(appMessage, senderJid, chatJid, messageId, messageApp) {
-    var _a2, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
-    const payload = appMessage == null ? void 0 : appMessage.payload;
+    const payload = appMessage?.payload;
     if (!payload) return null;
     const senderId = this.parseMessengerJid(senderJid).user;
     const common = {
@@ -4965,49 +7322,91 @@ var E2EEHandler = class {
       threadId: chatJid,
       messageId,
       timestampMs: now(),
-      replyToId: (_b = (_a2 = messageApp == null ? void 0 : messageApp.metadata) == null ? void 0 : _a2.quotedMessage) == null ? void 0 : _b.stanzaID,
-      replyToSenderJid: ((_d = (_c = messageApp == null ? void 0 : messageApp.metadata) == null ? void 0 : _c.quotedMessage) == null ? void 0 : _d.remoteJID) || ((_f = (_e = messageApp == null ? void 0 : messageApp.metadata) == null ? void 0 : _e.quotedMessage) == null ? void 0 : _f.participant)
+      replyToId: messageApp?.metadata?.quotedMessage?.stanzaID,
+      replyToSenderJid: messageApp?.metadata?.quotedMessage?.remoteJID || messageApp?.metadata?.quotedMessage?.participant
     };
     const applicationData = payload.applicationData;
-    if (applicationData == null ? void 0 : applicationData.revoke) {
+    if (applicationData?.revoke) {
       return {
         ...common,
         kind: "revoke",
-        targetId: ((_g = applicationData.revoke.key) == null ? void 0 : _g.ID) || applicationData.revoke.targetMessageID,
-        fromMe: (_h = applicationData.revoke.key) == null ? void 0 : _h.fromMe
+        targetId: applicationData.revoke.key?.ID || applicationData.revoke.targetMessageID,
+        fromMe: applicationData.revoke.key?.fromMe
       };
     }
     const content = payload.content;
     if (!content) return null;
     if (content.messageText) return { ...common, kind: "text", text: content.messageText.text };
-    if (content.extendedTextMessage) return { ...common, kind: "text", text: (_i = content.extendedTextMessage.text) == null ? void 0 : _i.text, extended: content.extendedTextMessage };
+    if (content.extendedTextMessage) return { ...common, kind: "text", text: content.extendedTextMessage.text?.text, extended: content.extendedTextMessage };
     if (content.imageMessage) return { ...common, kind: "image", media: content.imageMessage };
     if (content.videoMessage) return { ...common, kind: "video", media: content.videoMessage };
     if (content.audioMessage) return { ...common, kind: "audio", media: content.audioMessage };
     if (content.documentMessage) return { ...common, kind: "document", media: content.documentMessage };
     if (content.stickerMessage) return { ...common, kind: "sticker", media: content.stickerMessage };
+    const xma = content.extendedContentMessage;
+    if (xma && (Number(xma.targetType) === 2002 || Number(xma.targetType) === 2003)) {
+      const url = xma.ctas?.[0]?.nativeURL ?? "";
+      const match = /[?&]lat=(-?[\d.]+)&long=(-?[\d.]+)/.exec(url);
+      if (match) {
+        return {
+          ...common,
+          kind: "location",
+          location: {
+            latitude: Number(match[1]),
+            longitude: Number(match[2]),
+            name: xma.titleText,
+            address: xma.subtitleText
+          }
+        };
+      }
+    }
+    if (content.locationMessage) {
+      const loc = content.locationMessage.location ?? {};
+      return {
+        ...common,
+        kind: "location",
+        location: {
+          latitude: loc.degreesLatitude,
+          longitude: loc.degreesLongitude,
+          name: loc.name,
+          address: content.locationMessage.address
+        }
+      };
+    }
+    if (content.imageGalleryMessage) return { ...common, kind: "image-gallery", media: content.imageGalleryMessage.images };
+    const raven = content.ravenMessageMsgr ?? content.ravenMessage;
+    if (raven) {
+      const ephemeralType = raven.ephemeralType ?? "VIEW_ONCE";
+      if (raven.imageMessage) {
+        return { ...common, kind: "image", media: { image: raven.imageMessage }, viewOnce: true, ephemeralType };
+      }
+      if (raven.videoMessage) {
+        return { ...common, kind: "video", media: { video: raven.videoMessage }, viewOnce: true, ephemeralType };
+      }
+      return { ...common, kind: "unknown", raw: content };
+    }
     if (content.reactionMessage) {
       return {
         ...common,
         kind: "reaction",
         emoji: content.reactionMessage.text,
-        targetId: ((_j = content.reactionMessage.key) == null ? void 0 : _j.ID) || content.reactionMessage.targetMessageID
+        targetId: content.reactionMessage.key?.ID || content.reactionMessage.targetMessageID
       };
     }
     if (content.editMessage) {
       return {
         ...common,
         kind: "edit",
-        text: ((_k = content.editMessage.message) == null ? void 0 : _k.text) || ((_l = content.editMessage.messageText) == null ? void 0 : _l.text),
-        targetId: ((_m = content.editMessage.key) == null ? void 0 : _m.ID) || content.editMessage.targetMessageID
+        text: content.editMessage.message?.text || content.editMessage.messageText?.text,
+        targetId: content.editMessage.key?.ID || content.editMessage.targetMessageID
       };
     }
     if (content.revokeMessage) {
       return {
         ...common,
         kind: "revoke",
-        targetId: ((_n = content.revokeMessage.key) == null ? void 0 : _n.ID) || content.revokeMessage.targetMessageID,
-        fromMe: (_o = content.revokeMessage.key) == null ? void 0 : _o.fromMe
+        targetId: content.revokeMessage.key?.ID || content.revokeMessage.targetMessageID,
+        fromMe: content.revokeMessage.key?.fromMe
       };
     }
     return { ...common, kind: "unknown", raw: content };
@@ -5047,68 +7446,6 @@ var OutboundMessageCache = class {
   }
 };
 
-// src/e2ee/application/fanout-planner.ts
-var import_node_crypto9 = require("node:crypto");
-function parseMessengerJid(jid) {
-  const [userPart = jid, server = ""] = jid.split("@");
-  const colonIdx = userPart.indexOf(":");
-  const dotIdx = userPart.indexOf(".");
-  const userEnd = dotIdx !== -1 ? dotIdx : colonIdx !== -1 ? colonIdx : userPart.length;
-  const user = userPart.slice(0, userEnd) || userPart;
-  const rawDevice = colonIdx !== -1 ? userPart.slice(colonIdx + 1) : dotIdx !== -1 ? userPart.slice(dotIdx + 1) : "0";
-  return { user, device: Number(rawDevice) || 0, server };
-}
-function toBareMessengerJid(jid) {
-  const parsed = parseMessengerJid(jid);
-  return parsed.server === "msgr" ? `${parsed.user}.0@msgr` : jid;
-}
-function normalizeDMThreadToJid(threadId) {
-  const jid = threadId.includes("@") ? threadId : threadId.includes(".") || threadId.includes(":") ? `${threadId}@msgr` : `${threadId}.0@msgr`;
-  return toBareMessengerJid(jid);
-}
-function sameMessengerUser(a, b) {
-  const pa = parseMessengerJid(a);
-  const pb = parseMessengerJid(b);
-  return pa.server === "msgr" && pb.server === "msgr" && pa.user === pb.user;
-}
-function sameMessengerDevice(a, b) {
-  const pa = parseMessengerJid(a);
-  const pb = parseMessengerJid(b);
-  return pa.server === "msgr" && pb.server === "msgr" && pa.user === pb.user && pa.device === pb.device;
-}
-function uniqueJids(jids) {
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const jid of jids) {
-    if (!jid) continue;
-    const parsed = parseMessengerJid(jid);
-    const key = parsed.server === "msgr" ? `${parsed.user}:${parsed.device}@${parsed.server}` : jid;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(jid);
-  }
-  return out;
-}
-function toADString(jid) {
-  const [userPart = "", server = ""] = jid.split("@");
-  if (server === "msgr") {
-    const parsed = parseMessengerJid(jid);
-    if (!parsed.user) return jid;
-    return `${parsed.user}.0:${parsed.device}@${server}`;
-  }
-  const [userAndAgent = "", devicePart = ""] = userPart.split(":");
-  const [user = "", rawAgentPart = ""] = userAndAgent.split(".");
-  const rawAgent = rawAgentPart ? Number(rawAgentPart) : 0;
-  const device = devicePart ? Number(devicePart) : 0;
-  if (!user) return jid;
-  return `${user}.${rawAgent}:${device}@${server}`;
-}
-function buildParticipantListHash(participants) {
-  const sorted = [...participants].map((jid) => toADString(jid)).sort();
-  const hash = (0, import_node_crypto9.createHash)("sha256").update(sorted.join("")).digest();
-  return `2:${hash.subarray(0, 6).toString("base64").replace(/=+$/, "")}`;
-}
-
 // src/e2ee/application/retry-manager.ts
 var E2EERetryManager = class {
   constructor(opts) {
@@ -5116,9 +7453,8 @@ var E2EERetryManager = class {
   }
   opts;
   async handleReceipt(node) {
-    var _a2, _b, _c, _d;
     const retryNode = this.findChild(node, "retry");
-    const messageId = str(((_a2 = retryNode == null ? void 0 : retryNode.attrs) == null ? void 0 : _a2.id) || node.attrs.id);
+    const messageId = str(retryNode?.attrs?.id || node.attrs.id);
     if (!messageId) return;
     const cached = this.opts.cache.get(messageId);
     if (!cached) {
@@ -5130,7 +7466,7 @@ var E2EERetryManager = class {
       logger.warn("E2EERetryManager", `Cannot resolve retry requester for E2EE message ${messageId}`);
       return;
     }
-    const retryCount = Number(((_b = retryNode == null ? void 0 : retryNode.attrs) == null ? void 0 : _b.count) ?? "1") || 1;
+    const retryCount = Number(retryNode?.attrs?.count ?? "1") || 1;
     if (retryCount >= 10) {
       logger.warn("E2EERetryManager", `Ignoring retry receipt #${retryCount} for ${messageId}`);
       return;
@@ -5144,7 +7480,7 @@ var E2EERetryManager = class {
       const bundle = await this.opts.getPreKeyBundle(requesterJid);
       await e2eeClient.establishSession(requesterJid, bundle);
     }
-    const t = String(((_c = retryNode == null ? void 0 : retryNode.attrs) == null ? void 0 : _c.t) || node.attrs.t || Math.floor(now() / 1e3));
+    const t = String(retryNode?.attrs?.t || node.attrs.t || Math.floor(now() / 1e3));
     let encrypted;
     const attrs = {
       to: cached.chatJid,
@@ -5172,7 +7508,7 @@ var E2EERetryManager = class {
         encodeNode("franking_tag", {}, cached.frankingTag)
       ])
     ]);
-    await ((_d = this.opts.getSocket()) == null ? void 0 : _d.sendFrame(marshal(msgNode)));
+    await this.opts.getSocket()?.sendFrame(marshal(msgNode));
     logger.info("E2EERetryManager", `Resent E2EE message ${messageId} for retry #${retryCount} to ${requesterJid}`);
   }
   resolveRetryRequesterJid(node, cached) {
@@ -5182,18 +7518,17 @@ var E2EERetryManager = class {
     return str(node.attrs.participant || node.attrs.from || node.attrs.recipient || cached.chatJid);
   }
   preKeyBundleFromRetryReceipt(node, jid) {
-    var _a2, _b, _c, _d, _e, _f, _g;
     const keysNode = this.findChild(node, "keys");
     if (!keysNode) return null;
-    const registration = (_a2 = this.findChild(node, "registration")) == null ? void 0 : _a2.content;
-    const identity = (_b = this.findChild(keysNode, "identity")) == null ? void 0 : _b.content;
+    const registration = this.findChild(node, "registration")?.content;
+    const identity = this.findChild(keysNode, "identity")?.content;
     const keyNode = this.findChild(keysNode, "key");
     const skeyNode = this.findChild(keysNode, "skey");
-    const signedPreKeyId = (_c = this.findChild(skeyNode, "id")) == null ? void 0 : _c.content;
-    const signedPreKeyValue = (_d = this.findChild(skeyNode, "value")) == null ? void 0 : _d.content;
-    const signedPreKeySignature = (_e = this.findChild(skeyNode, "signature")) == null ? void 0 : _e.content;
-    const preKeyId = (_f = this.findChild(keyNode, "id")) == null ? void 0 : _f.content;
-    const preKeyValue = (_g = this.findChild(keyNode, "value")) == null ? void 0 : _g.content;
+    const signedPreKeyId = this.findChild(skeyNode, "id")?.content;
+    const signedPreKeyValue = this.findChild(skeyNode, "value")?.content;
+    const signedPreKeySignature = this.findChild(skeyNode, "signature")?.content;
+    const preKeyId = this.findChild(keyNode, "id")?.content;
+    const preKeyValue = this.findChild(keyNode, "value")?.content;
     if (!Buffer.isBuffer(registration) || !Buffer.isBuffer(identity) || !Buffer.isBuffer(signedPreKeyValue) || !Buffer.isBuffer(signedPreKeySignature)) {
       return null;
     }
@@ -5324,6 +7659,7 @@ var ClientController = class {
   userId = "";
   outgoingE2EECache = new OutboundMessageCache();
   e2eeUploadConfig = null;
+  appStatePath;
   eventMapper;
   dgwHandler;
   e2eeHandler;
@@ -5331,11 +7667,26 @@ var ClientController = class {
   preKeyMaintenance;
   // Lifecycle
   async connect(authConfig, sessionStorePath) {
-    var _a2;
-    const appState = await this.authService.readAppState(authConfig);
-    const api = await this.gateway.login(appState);
+    if (!authConfig.fcaApi && !authConfig.loginFca) {
+      throw new Error(
+        "No FCA bootstrap configured: pass loginFca or fcaApi in ClientOptions (this library does not bundle an FCA implementation)"
+      );
+    }
+    this.appStatePath = authConfig.appStatePath;
+    let api;
+    let appState;
+    if (authConfig.fcaApi) {
+      api = authConfig.fcaApi;
+      appState = authConfig.appStatePath || authConfig.appState ? await this.authService.readAppState(authConfig) : api.getAppState?.() ?? [];
+    } else {
+      appState = await this.authService.readAppState(authConfig);
+      api = await this.gateway.login(appState, authConfig.loginFca);
+    }
+    if (this.appStatePath) {
+      this.authService.seedPersistedAppState(this.appStatePath, appState);
+    }
     this.gateway.configure(api);
-    const userId = str((_a2 = api.getCurrentUserID) == null ? void 0 : _a2.call(api));
+    const userId = str(api.getCurrentUserID?.());
     const session = {
       userId,
       appState: appState.map((cookie) => ({ key: cookie.key, value: cookie.value })),
@@ -5346,19 +7697,47 @@ var ClientController = class {
       await this.authService.saveSession(sessionStorePath, session);
     }
     this.api = api;
+    this.watchAppState(api);
+    if (authConfig.listenFca !== false) {
+      void listenAction(this.getActionContext());
+    }
     this.userId = userId;
     return { userId };
   }
   async disconnect() {
-    var _a2, _b;
     this.cleanup();
-    (_a2 = this.dgwSocket) == null ? void 0 : _a2.close();
+    this.dgwSocket?.close();
     this.dgwSocket = null;
-    (_b = this.e2eeSocket) == null ? void 0 : _b.close();
+    this.e2eeSocket?.close();
     this.e2eeSocket = null;
     if (!this.api) return;
+    await this.persistAppState(this.api);
     this.gateway.stop(this.api);
     this.api = null;
+  }
+  /**
+   * Facebook rotates session cookies while the client runs; follow the
+   * rotations and write them back to the appState file so the next
+   * start does not reuse a stale snapshot.
+   */
+  watchAppState(api) {
+    if (!this.appStatePath) return;
+    void this.persistAppState(api);
+    api.onAppStateChange?.(() => {
+      void this.persistAppState(api);
+    });
+  }
+  async persistAppState(api) {
+    if (!this.appStatePath) return;
+    try {
+      const cookies = api.getAppState?.() ?? [];
+      const updated = await this.authService.persistAppState(this.appStatePath, cookies);
+      if (updated) {
+        logger.info("ClientController", "Persisted rotated appState cookies");
+      }
+    } catch (err) {
+      logger.warn("ClientController", "Failed to persist appState:", err);
+    }
   }
   // E2EE
   async sendNoiseKeepAlive() {
@@ -5367,7 +7746,24 @@ var ClientController = class {
     await this.e2eeSocket.sendFrame(encodeKeepAlive(id));
   }
   async connectE2EE(deviceStorePath, userId) {
-    var _a2, _b;
+    const peek = await DeviceStore.fromFile(deviceStorePath);
+    const hadStoredDeviceId = Boolean(peek.jidDevice);
+    try {
+      await this.connectE2EEOnce(deviceStorePath, userId);
+    } catch (firstError) {
+      if (!hadStoredDeviceId) throw firstError;
+      logger.warn("ClientController", "E2EE connect failed with a stored device ID; retrying once:", firstError);
+      try {
+        await this.connectE2EEOnce(deviceStorePath, userId);
+      } catch {
+        logger.warn("ClientController", "Stored device ID still rejected; clearing it and re-registering");
+        const ds = await DeviceStore.fromFile(deviceStorePath);
+        ds.clearDeviceId();
+        await this.connectE2EEOnce(deviceStorePath, userId);
+      }
+    }
+  }
+  async connectE2EEOnce(deviceStorePath, userId) {
     this.userId = userId;
     const ds = await DeviceStore.fromFile(deviceStorePath);
     this.activeDeviceStore = ds;
@@ -5397,11 +7793,11 @@ var ClientController = class {
     const fbCat = await this.gateway.fetchCAT(this.requireApi());
     if (!ds.jidDevice) {
       const api2 = this.requireApi();
-      const appState2 = ((_a2 = api2.getAppState) == null ? void 0 : _a2.call(api2)) || [];
+      const appState2 = api2.getAppState?.() || [];
       const cookieStr2 = appState2.map((c) => `${c.key}=${c.value}`).join("; ");
       this.icdcService.setCookies(cookieStr2);
       logger.info("ClientController", "Registering new device via ICDC...");
-      const waDeviceId = await this.icdcService.register(userId, fbCat, "256002347743983", ds);
+      const waDeviceId = await this.icdcService.register(userId, fbCat, "2220391788200892", ds);
       ds.jidDevice = waDeviceId;
       ds.jidUser = userId;
       ds.saveToFile();
@@ -5412,7 +7808,6 @@ var ClientController = class {
       fbCatBase64: fbCat
     });
     noiseSocket.on("frame", async (rawFrame) => {
-      var _a3;
       if (rawFrame.length === 0) return;
       try {
         const node = unmarshal(rawFrame);
@@ -5422,7 +7817,7 @@ var ClientController = class {
         switch (node.tag) {
           case "success":
             this.e2eeConnected = true;
-            if (node.attrs.jid) (_a3 = this.activeDeviceStore) == null ? void 0 : _a3.setJIDs(node.attrs.jid, node.attrs.jid);
+            if (node.attrs.jid) this.activeDeviceStore?.setJIDs(node.attrs.jid, node.attrs.jid);
             await noiseSocket.sendFrame(encodePresenceAvailable("false"));
             break;
           case "iq":
@@ -5450,10 +7845,10 @@ var ClientController = class {
       }
     });
     const api = this.requireApi();
-    const appState = ((_b = api.getAppState) == null ? void 0 : _b.call(api)) || [];
+    const appState = api.getAppState?.() || [];
     const cookieStr = appState.map((c) => `${c.key}=${c.value}`).join("; ");
-    logger.info("ClientController", "FCA appState length:", appState.length);
-    logger.info("ClientController", "Cookie string snippet:", cookieStr.substring(0, 100));
+    logger.debug("ClientController", "FCA appState length:", appState.length);
+    logger.debug("ClientController", "Cookie string snippet:", cookieStr.substring(0, 100));
     await noiseSocket.connect(ds.noiseKeyPriv, clientPayload, cookieStr || void 0);
     this.e2eeSocket = noiseSocket;
     await new Promise((resolve, reject) => {
@@ -5484,8 +7879,7 @@ var ClientController = class {
     await this.connectDGWIfEnabled(userId);
   }
   dispatchPresence(node) {
-    var _a2;
-    const userId = (_a2 = node.attrs.from) == null ? void 0 : _a2.split("@")[0];
+    const userId = node.attrs.from?.split("@")[0];
     const type = node.attrs.type;
     this.eventMapper.emit({
       type: "presence",
@@ -5523,7 +7917,6 @@ var ClientController = class {
     this.e2eeConnected = false;
   }
   async connectDGWIfEnabled(userId) {
-    var _a2;
     if (process.env.FB_DGW_ENABLE !== "1") return;
     const endpoints = {
       lightspeed: process.env.FB_DGW_URL_LIGHTSPEED,
@@ -5532,7 +7925,7 @@ var ClientController = class {
     };
     if (!Object.values(endpoints).some(Boolean)) return;
     const api = this.requireApi();
-    const appState = ((_a2 = api.getAppState) == null ? void 0 : _a2.call(api)) || [];
+    const appState = api.getAppState?.() || [];
     const cookieHeader = appState.map((c) => `${c.key}=${c.value}`).join("; ");
     const dgw = new FacebookDGWSocket();
     dgw.on("connected", () => this.eventMapper.emit({ type: "raw", data: { source: "dgw", type: "connected" } }));
@@ -5546,7 +7939,7 @@ var ClientController = class {
     await dgw.connect({
       endpoints,
       cookieHeader,
-      userAgent: process.env.FB_DGW_UA || "Mozilla/5.0",
+      userAgent: process.env.FB_DGW_UA || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.8103.38 Safari/537.36",
       origin: process.env.FB_DGW_ORIGIN || "https://www.facebook.com",
       referer: process.env.FB_DGW_REFERER || "https://www.facebook.com/",
       acceptLanguage: process.env.FB_DGW_ACCEPT_LANGUAGE || "en-US,en;q=0.9",
@@ -5572,165 +7965,52 @@ var ClientController = class {
     const base = (raw ?? "").split(",").map((s) => s.trim()).filter((s) => allowed.includes(s));
     return (base.length > 0 ? base : fallback).filter((t) => !!endpoints[t]);
   }
+  getActionContext() {
+    return {
+      getUserId: () => this.userId,
+      requireApi: () => this.requireApi(),
+      requireE2EESocket: () => {
+        if (!this.e2eeSocket) throw new Error("E2EE not connected");
+        return this.e2eeSocket;
+      },
+      requireDeviceStore: () => {
+        if (!this.activeDeviceStore) throw new Error("Device store not initialized");
+        return this.activeDeviceStore;
+      },
+      getSelfE2EEJid: () => this.getSelfE2EEJid(),
+      isE2EEThreadId: (threadId) => this.isE2EEThreadId(threadId),
+      e2eeService: this.e2eeService,
+      mediaService: this.mediaService,
+      messagingService: this.messagingService,
+      threadService: this.threadService,
+      gateway: this.gateway,
+      e2eeHandler: this.e2eeHandler,
+      eventMapper: this.eventMapper,
+      outgoingE2EECache: this.outgoingE2EECache,
+      eventBus: this.eventBus,
+      getMediaUploadConfig: () => this.getE2EEMediaUploadConfig(),
+      refreshMediaUploadConfig: async () => {
+        logger.info("ClientController", `Media upload 401, refreshing media_conn config...`);
+        const refreshed = await this.e2eeHandler.getMediaUploadConfig();
+        this.e2eeUploadConfig = refreshed;
+        this.e2eeService.setProvider(this.e2eeService.getClient(), refreshed);
+        return refreshed;
+      }
+    };
+  }
   // Messaging delegate methods
   async sendMessage(input) {
-    const isE2EE = this.isE2EEThreadId(input.threadId);
-    const isGroup = input.threadId.includes("@g.us") || input.threadId.includes(".g.");
-    if (this.e2eeConnected && isE2EE) {
-      let messageId;
-      if (isGroup) {
-        messageId = await this.sendE2EEGroupText(
-          input.threadId,
-          input.text,
-          input.replyToMessageId,
-          input.replyToSenderJid
-        );
-      } else {
-        messageId = await this.sendE2EEText(
-          input.threadId,
-          input.text,
-          input.replyToMessageId,
-          input.replyToSenderJid
-        );
-      }
-      return { messageId, timestampMs: now() };
-    }
-    return this.messagingService.sendText(this.requireApi(), input);
-  }
-  async sendE2EEText(threadId, text, replyToMessageId, replyToSenderJid) {
-    if (!this.e2eeSocket) throw new Error("E2EE not connected");
-    const e2eeClient = this.e2eeService.getClient();
-    const selfJid = this.getSelfE2EEJid();
-    const toJid = normalizeDMThreadToJid(threadId);
-    const messageId = String(BigInt(Math.floor(Math.random() * 1e15)));
-    const result = await e2eeClient.buildDMTextFanoutPayloads({
-      toJid,
-      selfJid,
-      text,
-      isGroup: false,
-      replyToId: replyToMessageId,
-      // For DM: participant = sender of original msg. If caller knows who sent it, use that;
-      // otherwise fall back to the peer's JID (correct for messages they sent to us).
-      replyToSenderJid: replyToMessageId ? replyToSenderJid ?? toJid : void 0
-    });
-    const participantNodes = [];
-    const deviceJids = uniqueJids(await this.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
-    if (deviceJids.length === 0) {
-      logger.warn("ClientController", `No E2EE devices discovered for ${toJid}; sending empty participant list`);
-    }
-    for (const deviceJid of deviceJids) {
-      if (sameMessengerDevice(deviceJid, selfJid)) continue;
-      try {
-        if (!await e2eeClient.hasSession(deviceJid)) {
-          logger.info("ClientController", `Establishing new session with ${deviceJid}`);
-          const bundle = await this.e2eeHandler.getPreKeyBundle(deviceJid);
-          await e2eeClient.establishSession(deviceJid, bundle);
-        }
-        const payload = sameMessengerUser(deviceJid, selfJid) ? result.selfDevicePayload : result.devicePayload;
-        const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
-        participantNodes.push(encodeNode("to", { jid: deviceJid }, [
-          encodeNode("enc", { v: "3", type: encrypted.type }, encrypted.ciphertext)
-        ]));
-      } catch (err) {
-        logger.error("ClientController", `Failed to encrypt DM fanout to ${deviceJid}:`, err);
-      }
-    }
-    const msgNode = encodeNode("message", { to: toJid, type: "text", id: messageId }, [
-      encodeNode("participants", {}, participantNodes),
-      encodeNode("franking", {}, [
-        encodeNode("franking_tag", {}, result.frankingTag)
-      ]),
-      encodeNode("trace", {}, [
-        encodeNode("request_id", {}, Buffer.from((0, import_node_crypto10.randomUUID)().replace(/-/g, ""), "hex"))
-      ])
-    ]);
-    await this.e2eeSocket.sendFrame(marshal(msgNode));
-    this.outgoingE2EECache.remember({
-      kind: "dm",
-      chatJid: toJid,
-      messageId,
-      messageType: "text",
-      messageApp: result.messageApp,
-      frankingTag: result.frankingTag,
-      createdAtMs: now()
-    });
-    logger.info("ClientController", `E2EE DM message sent to ${toJid} with ${participantNodes.length} devices`);
-    return messageId;
-  }
-  async sendE2EEGroupText(groupJid, text, replyToMessageId, replyToSenderJid) {
-    if (!this.e2eeSocket) throw new Error("E2EE not connected");
-    const e2eeClient = this.e2eeService.getClient();
-    const selfJid = this.getSelfE2EEJid();
-    logger.debug("ClientController", `Fetching participants for group: ${groupJid}`);
-    const memberJids = await this.e2eeHandler.getGroupParticipants(groupJid);
-    const deviceUsers = uniqueJids([...memberJids, toBareMessengerJid(selfJid)]);
-    logger.debug("ClientController", `Fetching devices for ${deviceUsers.length} members`);
-    const deviceJids = uniqueJids(await this.e2eeHandler.getDeviceList(deviceUsers)).filter((jid) => !sameMessengerDevice(jid, selfJid));
-    const messageId = String(BigInt(Math.floor(Math.random() * 1e15)));
-    const result = await e2eeClient.encryptGroupText(
-      groupJid,
-      selfJid,
-      text,
-      messageId,
-      replyToMessageId,
-      replyToSenderJid
-      // pass through — undefined when not replying
-    );
-    const participantNodes = [];
-    for (const deviceJid of deviceJids) {
-      try {
-        if (!await e2eeClient.hasSession(deviceJid)) {
-          logger.info("ClientController", `Establishing new session with ${deviceJid}`);
-          const bundle = await this.e2eeHandler.getPreKeyBundle(deviceJid);
-          await e2eeClient.establishSession(deviceJid, bundle);
-        }
-        const payload = sameMessengerUser(deviceJid, selfJid) ? result.selfDevicePayload : result.devicePayload;
-        const skdmEnc = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
-        participantNodes.push(encodeNode("to", { jid: deviceJid }, [
-          encodeNode("enc", { v: "3", type: skdmEnc.type }, skdmEnc.ciphertext)
-        ]));
-      } catch (err) {
-        logger.error("ClientController", `Failed to distribute SKDM to ${deviceJid}:`, err);
-      }
-    }
-    const phash = buildParticipantListHash(deviceJids);
-    const participantsNode = encodeNode("participants", {}, participantNodes);
-    const frankingNode = encodeNode("franking", {}, [
-      encodeNode("franking_tag", {}, result.frankingTag)
-    ]);
-    const traceNode = encodeNode("trace", {}, [
-      encodeNode("request_id", {}, Buffer.from((0, import_node_crypto10.randomUUID)().replace(/-/g, ""), "hex"))
-    ]);
-    const skmsgNode = encodeNode("enc", { v: "3", type: "skmsg" }, result.groupCiphertext);
-    const msgNode = encodeNode("message", { to: groupJid, type: "text", id: messageId, phash }, [
-      participantsNode,
-      frankingNode,
-      traceNode,
-      skmsgNode
-    ]);
-    await this.e2eeSocket.sendFrame(marshal(msgNode));
-    this.outgoingE2EECache.remember({
-      kind: "group",
-      chatJid: groupJid,
-      messageId,
-      messageType: "text",
-      messageApp: result.messageApp,
-      frankingTag: result.frankingTag,
-      createdAtMs: now()
-    });
-    logger.info("ClientController", `E2EE Group message sent to ${groupJid} with ${participantNodes.length} devices`);
-    return messageId;
+    return sendMessageAction(this.getActionContext(), input);
   }
   getSelfE2EEJid() {
-    var _a2;
-    const device = ((_a2 = this.activeDeviceStore) == null ? void 0 : _a2.jidDevice) ?? 0;
+    const device = this.activeDeviceStore?.jidDevice ?? 0;
     return `${this.userId}.${device}@msgr`;
   }
   isE2EEThreadId(threadId) {
     return /^\d+$/.test(threadId) || threadId.includes("@msgr") || threadId.includes("@g.us") || threadId.includes(".g.");
   }
   async sendReaction(input) {
-    await this.messagingService.react(this.requireApi(), input);
+    return sendReactionAction(this.getActionContext(), input);
   }
   /**
    * Unsend/revoke a message.
@@ -5741,99 +8021,7 @@ var ClientController = class {
    * - **Non-E2EE threads**: Falls back to `fca-unofficial` HTTP unsend.
    */
   async unsendMessage(input) {
-    const isE2EE = this.isE2EEThreadId(input.threadId);
-    if (this.e2eeConnected && isE2EE) {
-      await this.sendE2EERevoke(input.threadId, input.messageId, input.fromMe ?? true);
-      return;
-    }
-    await this.messagingService.unsend(this.requireApi(), input.messageId);
-  }
-  /**
-   * Send an E2EE revoke (unsend) for a DM or group message.
-   *
-   * Builds a `ConsumerApplication { applicationData { revoke { key { id, fromMe } } } }`
-   * payload, wraps it in MessageApplication + MessageTransport, then fans out to all
-   * participant devices exactly like a normal DM or group text — but with the
-   * correct edit attribute on the `<message>` node so the server and
-   * receiving clients apply the correct revoke semantics.
-   */
-  async sendE2EERevoke(threadId, messageId, fromMe) {
-    if (!this.e2eeSocket) throw new Error("E2EE not connected");
-    const e2eeClient = this.e2eeService.getClient();
-    const selfJid = this.getSelfE2EEJid();
-    const isGroup = threadId.includes("@g.us") || threadId.includes(".g.");
-    const editAttr = fromMe ? "7" : "8";
-    const toJid = isGroup ? threadId : normalizeDMThreadToJid(threadId);
-    const consumerApp = e2eeClient.buildRevokeMessage(messageId, { fromMe, remoteJid: toJid });
-    const { messageApp, frankingTag } = e2eeClient.buildMessageApplication(consumerApp);
-    const newMessageId = String(BigInt(Math.floor(Math.random() * 1e15)));
-    if (isGroup) {
-      const memberJids = await this.e2eeHandler.getGroupParticipants(threadId);
-      const deviceUsers = uniqueJids([...memberJids, toBareMessengerJid(selfJid)]);
-      const deviceJids = uniqueJids(await this.e2eeHandler.getDeviceList(deviceUsers)).filter((jid) => !sameMessengerDevice(jid, selfJid));
-      const groupResult = await e2eeClient.encryptGroupMessageApplication(
-        threadId,
-        selfJid,
-        messageApp,
-        newMessageId
-      );
-      const participantNodes = [];
-      for (const deviceJid of deviceJids) {
-        try {
-          if (!await e2eeClient.hasSession(deviceJid)) {
-            const bundle = await this.e2eeHandler.getPreKeyBundle(deviceJid);
-            await e2eeClient.establishSession(deviceJid, bundle);
-          }
-          const payload = sameMessengerUser(deviceJid, selfJid) ? groupResult.selfDevicePayload : groupResult.devicePayload;
-          const skdmEnc = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
-          participantNodes.push(encodeNode("to", { jid: deviceJid }, [
-            encodeNode("enc", { v: "3", type: skdmEnc.type }, skdmEnc.ciphertext)
-          ]));
-        } catch (err) {
-          logger.error("ClientController", `Failed to distribute revoke SKDM to ${deviceJid}:`, err);
-        }
-      }
-      const phash = buildParticipantListHash(deviceJids);
-      const msgNode = encodeNode("message", { to: threadId, type: "text", id: newMessageId, phash, edit: editAttr }, [
-        encodeNode("participants", {}, participantNodes),
-        encodeNode("franking", {}, [encodeNode("franking_tag", {}, frankingTag)]),
-        encodeNode("trace", {}, [encodeNode("request_id", {}, Buffer.from((0, import_node_crypto10.randomUUID)().replace(/-/g, ""), "hex"))]),
-        encodeNode("enc", { v: "3", type: "skmsg", "decrypt-fail": "hide" }, groupResult.groupCiphertext)
-      ]);
-      await this.e2eeSocket.sendFrame(marshal(msgNode));
-      logger.info("ClientController", `E2EE group revoke sent for message ${messageId} in ${threadId}`);
-    } else {
-      const devicePayload = e2eeClient.buildMessageTransport({ messageApp });
-      const selfDevicePayload = e2eeClient.buildMessageTransport({
-        messageApp,
-        dsm: { destinationJid: toJid, phash: "" }
-      });
-      const participantNodes = [];
-      const deviceJids = uniqueJids(await this.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
-      for (const deviceJid of deviceJids) {
-        if (sameMessengerDevice(deviceJid, selfJid)) continue;
-        try {
-          if (!await e2eeClient.hasSession(deviceJid)) {
-            const bundle = await this.e2eeHandler.getPreKeyBundle(deviceJid);
-            await e2eeClient.establishSession(deviceJid, bundle);
-          }
-          const payload = sameMessengerUser(deviceJid, selfJid) ? selfDevicePayload : devicePayload;
-          const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
-          participantNodes.push(encodeNode("to", { jid: deviceJid }, [
-            encodeNode("enc", { v: "3", type: encrypted.type, "decrypt-fail": "hide" }, encrypted.ciphertext)
-          ]));
-        } catch (err) {
-          logger.error("ClientController", `Failed to encrypt revoke to ${deviceJid}:`, err);
-        }
-      }
-      const msgNode = encodeNode("message", { to: toJid, type: "text", id: newMessageId, edit: editAttr }, [
-        encodeNode("participants", {}, participantNodes),
-        encodeNode("franking", {}, [encodeNode("franking_tag", {}, frankingTag)]),
-        encodeNode("trace", {}, [encodeNode("request_id", {}, Buffer.from((0, import_node_crypto10.randomUUID)().replace(/-/g, ""), "hex"))])
-      ]);
-      await this.e2eeSocket.sendFrame(marshal(msgNode));
-      logger.info("ClientController", `E2EE DM revoke sent for message ${messageId} to ${toJid}`);
-    }
+    return unsendMessageAction(this.getActionContext(), input);
   }
   /**
    * Edit an E2EE message (change its text).
@@ -5843,105 +8031,23 @@ var ClientController = class {
    * - **Non-E2EE threads**: Falls back to `fca-unofficial` HTTP edit.
    */
   async editMessage(input) {
-    const isE2EE = this.isE2EEThreadId(input.threadId);
-    if (this.e2eeConnected && isE2EE) {
-      await this.sendE2EEEdit(input.threadId, input.messageId, input.newText);
-      return;
-    }
-    await this.threadService.editMessage(this.requireApi(), {
-      messageId: input.messageId,
-      newText: input.newText
-    });
+    return editMessageAction(this.getActionContext(), input);
   }
   /**
-   * Send an E2EE message edit for a DM or group message.
+   * Send a location pin.
    *
-   * Builds a `ConsumerApplication { payload { content { editMessage { key, message, timestampMS } } } }`
-   * payload, fanned out to all participant devices exactly like a normal message send.
+   * - **E2EE threads**: Sends an encrypted `ConsumerApplication { content { locationMessage } }`
+   *   payload over the Noise socket (DM and group fanout).
+   * - **Non-E2EE threads**: Falls back to the `fca-unofficial` location attachment.
    */
-  async sendE2EEEdit(threadId, messageId, newText) {
-    if (!this.e2eeSocket) throw new Error("E2EE not connected");
-    const e2eeClient = this.e2eeService.getClient();
-    const selfJid = this.getSelfE2EEJid();
-    const isGroup = threadId.includes("@g.us") || threadId.includes(".g.");
-    const editAttr = "1";
-    const toJid = isGroup ? threadId : normalizeDMThreadToJid(threadId);
-    const consumerApp = e2eeClient.buildEditMessage(messageId, newText);
-    const { messageApp, frankingTag } = e2eeClient.buildMessageApplication(consumerApp);
-    const newMessageId = String(BigInt(Math.floor(Math.random() * 1e15)));
-    if (isGroup) {
-      const memberJids = await this.e2eeHandler.getGroupParticipants(threadId);
-      const deviceUsers = uniqueJids([...memberJids, toBareMessengerJid(selfJid)]);
-      const deviceJids = uniqueJids(await this.e2eeHandler.getDeviceList(deviceUsers)).filter((jid) => !sameMessengerDevice(jid, selfJid));
-      const groupResult = await e2eeClient.encryptGroupMessageApplication(
-        threadId,
-        selfJid,
-        messageApp,
-        newMessageId
-      );
-      const participantNodes = [];
-      for (const deviceJid of deviceJids) {
-        try {
-          if (!await e2eeClient.hasSession(deviceJid)) {
-            const bundle = await this.e2eeHandler.getPreKeyBundle(deviceJid);
-            await e2eeClient.establishSession(deviceJid, bundle);
-          }
-          const payload = sameMessengerUser(deviceJid, selfJid) ? groupResult.selfDevicePayload : groupResult.devicePayload;
-          const skdmEnc = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
-          participantNodes.push(encodeNode("to", { jid: deviceJid }, [
-            encodeNode("enc", { v: "3", type: skdmEnc.type }, skdmEnc.ciphertext)
-          ]));
-        } catch (err) {
-          logger.error("ClientController", `Failed to distribute edit SKDM to ${deviceJid}:`, err);
-        }
-      }
-      const phash = buildParticipantListHash(deviceJids);
-      const msgNode = encodeNode("message", { to: threadId, type: "text", id: newMessageId, phash, edit: editAttr }, [
-        encodeNode("participants", {}, participantNodes),
-        encodeNode("franking", {}, [encodeNode("franking_tag", {}, frankingTag)]),
-        encodeNode("trace", {}, [encodeNode("request_id", {}, Buffer.from((0, import_node_crypto10.randomUUID)().replace(/-/g, ""), "hex"))]),
-        encodeNode("enc", { v: "3", type: "skmsg", "decrypt-fail": "hide" }, groupResult.groupCiphertext)
-      ]);
-      await this.e2eeSocket.sendFrame(marshal(msgNode));
-      logger.info("ClientController", `E2EE group edit sent for message ${messageId} in ${threadId}`);
-    } else {
-      const devicePayload = e2eeClient.buildMessageTransport({ messageApp });
-      const selfDevicePayload = e2eeClient.buildMessageTransport({
-        messageApp,
-        dsm: { destinationJid: toJid, phash: "" }
-      });
-      const participantNodes = [];
-      const deviceJids = uniqueJids(await this.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
-      for (const deviceJid of deviceJids) {
-        if (sameMessengerDevice(deviceJid, selfJid)) continue;
-        try {
-          if (!await e2eeClient.hasSession(deviceJid)) {
-            const bundle = await this.e2eeHandler.getPreKeyBundle(deviceJid);
-            await e2eeClient.establishSession(deviceJid, bundle);
-          }
-          const payload = sameMessengerUser(deviceJid, selfJid) ? selfDevicePayload : devicePayload;
-          const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
-          participantNodes.push(encodeNode("to", { jid: deviceJid }, [
-            encodeNode("enc", { v: "3", type: encrypted.type, "decrypt-fail": "hide" }, encrypted.ciphertext)
-          ]));
-        } catch (err) {
-          logger.error("ClientController", `Failed to encrypt edit to ${deviceJid}:`, err);
-        }
-      }
-      const msgNode = encodeNode("message", { to: toJid, type: "text", id: newMessageId, edit: editAttr }, [
-        encodeNode("participants", {}, participantNodes),
-        encodeNode("franking", {}, [encodeNode("franking_tag", {}, frankingTag)]),
-        encodeNode("trace", {}, [encodeNode("request_id", {}, Buffer.from((0, import_node_crypto10.randomUUID)().replace(/-/g, ""), "hex"))])
-      ]);
-      await this.e2eeSocket.sendFrame(marshal(msgNode));
-      logger.info("ClientController", `E2EE DM edit sent for message ${messageId} to ${toJid}`);
-    }
+  async sendLocation(input) {
+    return sendLocationAction(this.getActionContext(), input);
   }
   async sendTyping(input) {
-    await this.messagingService.sendTyping(this.requireApi(), input);
+    return sendTypingAction(this.getActionContext(), input);
   }
   async markAsRead(input) {
-    await this.messagingService.markAsRead(this.requireApi(), input);
+    return markAsReadAction(this.getActionContext(), input);
   }
   // E2EE Media Upload Config
   async getE2EEMediaUploadConfig() {
@@ -5972,261 +8078,90 @@ var ClientController = class {
     const refreshSkewMs = 6e4;
     return now() >= config.fetchedAtMs + ttlSeconds * 1e3 - refreshSkewMs;
   }
-  async sendE2EEImage(input) {
-    return this.sendE2EEMediaDM(input, "image", (fields) => this.e2eeService.getClient().buildImageMessage({ ...fields, caption: input.caption }));
-  }
-  async sendE2EEVideo(input) {
-    return this.sendE2EEMediaDM(input, "video", (fields) => this.e2eeService.getClient().buildVideoMessage({ ...fields, caption: input.caption }));
-  }
-  async sendE2EEAudio(input) {
-    return this.sendE2EEMediaDM(input, "audio", (fields) => this.e2eeService.getClient().buildAudioMessage(fields));
-  }
-  async sendE2EEFile(input) {
-    return this.sendE2EEMediaDM(input, "document", (fields) => this.e2eeService.getClient().buildDocumentMessage({ ...fields, fileName: input.fileName, caption: input.caption }));
-  }
-  /**
-   * Common E2EE media send for DM (fanout per-device encrypted message).
-   * All E2EE media messages use type="text" because the server cannot see the actual content.
-   */
-  async sendE2EEMediaDM(input, mediaType, buildMessage) {
-    if (!this.e2eeSocket) throw new Error("E2EE not connected");
-    if (input.threadId.includes("@g.us") || input.threadId.includes(".g.")) {
-      throw new Error(`E2EE group ${mediaType} send is not implemented yet`);
-    }
-    const e2eeClient = this.e2eeService.getClient();
-    const selfJid = this.getSelfE2EEJid();
-    const toJid = normalizeDMThreadToJid(input.threadId);
-    const messageId = String(BigInt(Math.floor(Math.random() * 1e15)));
-    const uploadConfig = await this.getE2EEMediaUploadConfig();
-    const defaultMime = mediaType === "image" ? "image/png" : mediaType === "video" ? "video/mp4" : mediaType === "audio" ? "audio/ogg" : "application/octet-stream";
-    const media = await e2eeClient.encryptAndUploadMedia(
-      uploadConfig,
-      input.data,
-      mediaType,
-      input.mimeType || defaultMime,
-      async () => {
-        logger.info("ClientController", `Media upload 401, refreshing media_conn config...`);
-        const refreshed = await this.e2eeHandler.getMediaUploadConfig();
-        this.e2eeUploadConfig = refreshed;
-        this.e2eeService.setProvider(this.e2eeService.getClient(), refreshed);
-        return refreshed;
-      }
-    );
-    const consumerApp = buildMessage({
-      ...media.mediaFields,
-      width: input.width,
-      height: input.height,
-      seconds: input.seconds
-    });
-    const { messageApp, frankingTag } = e2eeClient.buildMessageApplication(
-      consumerApp,
-      input.replyToMessageId ? {
-        messageId: input.replyToMessageId,
-        chatJid: toJid,
-        senderJid: input.replyToSenderJid ?? toJid
-      } : void 0
-    );
-    const devicePayload = e2eeClient.buildMessageTransport({ messageApp });
-    const selfDevicePayload = e2eeClient.buildMessageTransport({
-      messageApp,
-      dsm: { destinationJid: toJid, phash: "" }
-    });
-    const participantNodes = [];
-    const deviceJids = uniqueJids(await this.e2eeHandler.getDeviceList([toJid, toBareMessengerJid(selfJid)]));
-    if (deviceJids.length === 0) {
-      logger.warn("ClientController", `No E2EE devices discovered for ${toJid}; sending empty participant list`);
-    }
-    for (const deviceJid of deviceJids) {
-      if (sameMessengerDevice(deviceJid, selfJid)) continue;
-      try {
-        if (!await e2eeClient.hasSession(deviceJid)) {
-          logger.info("ClientController", `Establishing new session with ${deviceJid}`);
-          const bundle = await this.e2eeHandler.getPreKeyBundle(deviceJid);
-          await e2eeClient.establishSession(deviceJid, bundle);
-        }
-        const payload = sameMessengerUser(deviceJid, selfJid) ? selfDevicePayload : devicePayload;
-        const encrypted = await e2eeClient.encryptDevicePayload(deviceJid, selfJid, payload);
-        participantNodes.push(encodeNode("to", { jid: deviceJid }, [
-          encodeNode("enc", { v: "3", type: encrypted.type }, encrypted.ciphertext)
-        ]));
-      } catch (err) {
-        logger.error("ClientController", `Failed to encrypt E2EE ${mediaType} fanout to ${deviceJid}:`, err);
-      }
-    }
-    const msgNode = encodeNode("message", { to: toJid, type: "text", id: messageId }, [
-      encodeNode("participants", {}, participantNodes),
-      encodeNode("franking", {}, [
-        encodeNode("franking_tag", {}, frankingTag)
-      ]),
-      encodeNode("trace", {}, [
-        encodeNode("request_id", {}, Buffer.from((0, import_node_crypto10.randomUUID)().replace(/-/g, ""), "hex"))
-      ])
-    ]);
-    await this.e2eeSocket.sendFrame(marshal(msgNode));
-    this.outgoingE2EECache.remember({
-      kind: "dm",
-      chatJid: toJid,
-      messageId,
-      messageType: mediaType,
-      messageApp,
-      frankingTag,
-      createdAtMs: now()
-    });
-    logger.info("ClientController", `E2EE ${mediaType} sent to ${toJid} with ${participantNodes.length} devices`);
-    return { messageId, timestampMs: now(), directPath: media.directPath };
-  }
   async sendImage(input) {
-    if (this.e2eeConnected && this.isE2EEThreadId(input.threadId)) {
-      return this.sendE2EEImage(input);
-    }
-    return this.mediaService.sendImage(this.requireApi(), input);
+    return sendImageAction(this.getActionContext(), input);
   }
   async sendVideo(input) {
-    if (this.e2eeConnected && this.isE2EEThreadId(input.threadId)) {
-      return this.sendE2EEVideo(input);
-    }
-    return this.mediaService.sendVideo(this.requireApi(), input);
+    return sendVideoAction(this.getActionContext(), input);
   }
   async sendAudio(input) {
-    if (this.e2eeConnected && this.isE2EEThreadId(input.threadId)) {
-      return this.sendE2EEAudio(input);
-    }
-    return this.mediaService.sendAudio(this.requireApi(), input);
+    return sendAudioAction(this.getActionContext(), input);
   }
   async sendFile(input) {
-    if (this.e2eeConnected && this.isE2EEThreadId(input.threadId)) {
-      return this.sendE2EEFile(input);
-    }
-    return this.mediaService.sendFile(this.requireApi(), input);
+    return sendFileAction(this.getActionContext(), input);
   }
-  /**
-   * Send multiple files/attachments.
-   *
-   * - **Non-E2EE threads**: All files are bundled into a single FCA message.
-   * - **E2EE threads**: Files are sent as separate sequential encrypted E2EE
-   *   media messages (the protocol does not support multi-attachment in one
-   *   encrypted frame). Returns an array with one result per attachment.
-   */
   async sendFiles(input) {
-    if (input.attachments.length === 0) {
-      throw new Error("sendFiles requires at least one attachment");
-    }
-    if (this.e2eeConnected && this.isE2EEThreadId(input.threadId)) {
-      const results = [];
-      for (let i = 0; i < input.attachments.length; i++) {
-        const att = input.attachments[i];
-        const mediaInput = {
-          threadId: input.threadId,
-          data: att.data,
-          fileName: att.fileName,
-          mimeType: att.mimeType,
-          // Caption on first attachment only
-          caption: i === 0 ? input.caption : void 0,
-          replyToMessageId: i === 0 ? input.replyToMessageId : void 0,
-          width: att.width,
-          height: att.height,
-          seconds: att.seconds,
-          ptt: att.ptt
-        };
-        const mediaType = inferMediaType(att.fileName, att.mimeType);
-        let result;
-        switch (mediaType) {
-          case "image":
-            result = await this.sendE2EEImage(mediaInput);
-            break;
-          case "video":
-            result = await this.sendE2EEVideo(mediaInput);
-            break;
-          case "audio":
-            result = await this.sendE2EEAudio(mediaInput);
-            break;
-          default:
-            result = await this.sendE2EEFile(mediaInput);
-            break;
-        }
-        results.push(result);
-      }
-      return results;
-    }
-    return this.mediaService.sendFiles(this.requireApi(), {
-      threadId: input.threadId,
-      attachments: input.attachments.map((a) => ({ data: a.data, fileName: a.fileName })),
-      caption: input.caption,
-      replyToMessageId: input.replyToMessageId
-    });
+    return sendFilesAction(this.getActionContext(), input);
   }
   async sendSticker(input) {
-    return this.mediaService.sendSticker(this.requireApi(), input);
+    return sendStickerAction(this.getActionContext(), input);
   }
   async downloadMedia(input) {
-    return this.mediaService.downloadMedia(input);
+    return downloadMediaAction(this.getActionContext(), input);
   }
   async muteThread(input) {
-    await this.mediaService.muteThread(this.requireApi(), input);
+    return muteThreadAction(this.getActionContext(), input);
   }
   async renameThread(input) {
-    await this.mediaService.renameThread(this.requireApi(), input);
+    return renameThreadAction(this.getActionContext(), input);
   }
   async setGroupPhoto(input) {
-    await this.mediaService.setGroupPhoto(this.requireApi(), input);
+    return setGroupPhotoAction(this.getActionContext(), input);
   }
   async deleteThread(input) {
-    await this.mediaService.deleteThread(this.requireApi(), input);
+    return deleteThreadAction(this.getActionContext(), input);
   }
   async createThread(input) {
-    return this.mediaService.createThread(this.requireApi(), input);
+    return createThreadAction(this.getActionContext(), input);
   }
   async searchUsers(input) {
-    return this.mediaService.searchUsers(this.requireApi(), input);
+    return searchUsersAction(this.getActionContext(), input);
   }
   async getUserInfo(input) {
-    return this.mediaService.getUserInfo(this.requireApi(), input);
+    return getUserInfoAction(this.getActionContext(), input);
   }
   async getThreadList(input) {
-    return this.threadService.getThreadList(this.requireApi(), input);
+    return getThreadListAction(this.getActionContext(), input);
   }
   async getThreadHistory(input) {
-    return this.threadService.getThreadHistory(this.requireApi(), input);
+    return getThreadHistoryAction(this.getActionContext(), input);
   }
   async forwardAttachment(input) {
-    await this.threadService.forwardAttachment(this.requireApi(), input);
+    return forwardAttachmentAction(this.getActionContext(), input);
   }
   async createPoll(input) {
-    await this.threadService.createPoll(this.requireApi(), input);
+    return createPollAction(this.getActionContext(), input);
   }
   async addGroupMember(input) {
-    await this.threadService.addGroupMember(this.requireApi(), input);
+    return addGroupMemberAction(this.getActionContext(), input);
   }
   async removeGroupMember(input) {
-    await this.threadService.removeGroupMember(this.requireApi(), input);
+    return removeGroupMemberAction(this.getActionContext(), input);
   }
   async changeAdminStatus(input) {
-    await this.threadService.changeAdminStatus(this.requireApi(), input);
+    return changeAdminStatusAction(this.getActionContext(), input);
+  }
+  async leaveGroup(input) {
+    return leaveGroupAction(this.getActionContext(), input);
+  }
+  async blockUser(input) {
+    return blockUserAction(this.getActionContext(), input);
+  }
+  async unblockUser(input) {
+    return unblockUserAction(this.getActionContext(), input);
   }
   async getFriendsList() {
-    return this.threadService.getFriendsList(this.requireApi());
+    return getFriendsListAction(this.getActionContext());
   }
   requireApi() {
     if (!this.api) throw new Error("Client is not connected");
     return this.api;
   }
 };
-function inferMediaType(fileName, mimeType) {
-  var _a2;
-  const mime = (mimeType ?? "").toLowerCase();
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("video/")) return "video";
-  if (mime.startsWith("audio/")) return "audio";
-  const ext = ((_a2 = fileName.split(".").pop()) == null ? void 0 : _a2.toLowerCase()) ?? "";
-  if (["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp"].includes(ext)) return "image";
-  if (["mp4", "mov", "avi", "mkv", "webm", "3gp", "m4v"].includes(ext)) return "video";
-  if (["mp3", "ogg", "aac", "flac", "wav", "m4a", "opus"].includes(ext)) return "audio";
-  return "document";
-}
 
 // src/repositories/session.repository.ts
-var import_promises2 = require("node:fs/promises");
-var import_node_path2 = require("node:path");
+var import_promises2 = require("fs/promises");
+var import_node_path2 = require("path");
 var FileSessionRepository = class {
   async read(path) {
     try {
@@ -6394,7 +8329,7 @@ var FBClient = class {
     const threadService = new ThreadService(mediaService);
     const e2eeService = new E2EEService();
     const icdcService = new ICDCService(
-      process.env.FCA_E2EE_UA || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.8103.38 Safari/537.36"
     );
     this.controller = new ClientController(
       authService,
@@ -6438,7 +8373,10 @@ var FBClient = class {
       {
         appStatePath: this.options.appStatePath,
         appState: this.options.appState,
-        platform: this.options.platform ?? "facebook"
+        platform: this.options.platform ?? "facebook",
+        loginFca: this.options.loginFca,
+        fcaApi: this.options.fcaApi,
+        listenFca: this.options.listenFca
       },
       this.options.sessionStorePath
     );
@@ -6465,6 +8403,13 @@ var FBClient = class {
   }
   async editMessage(input) {
     await this.controller.editMessage(input);
+  }
+  async sendLocation(input) {
+    return this.controller.sendLocation(input);
+  }
+  /** Send a sticker; E2EE DM threads get a native reference sticker. */
+  async sendSticker(input) {
+    return this.controller.sendSticker(input);
   }
   async sendTyping(input) {
     await this.controller.sendTyping(input);
@@ -6499,3 +8444,4 @@ var FBClient = class {
   E2EEService,
   FBClient
 });
+//# sourceMappingURL=index.cjs.map
