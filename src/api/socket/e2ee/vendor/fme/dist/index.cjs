@@ -1679,6 +1679,20 @@ var ICDCService = class {
   }
   async register(fbid, fbCat, appId, deviceStore) {
     logger.debug("ICDCService", "Starting ICDC registration...");
+    try {
+      return await this._registerOnce(fbid, fbCat, appId, deviceStore);
+    } catch (err) {
+      const msg = String(err && err.message ? err.message : err);
+      const alt = appId === "256002347743983" ? "2220391788200892" : "256002347743983";
+      if (/404|HTTP error 40/.test(msg)) {
+        logger.warn("ICDCService", `ICDC register failed with app_id=${appId} (${msg}); retrying with ${alt}...`);
+        return await this._registerOnce(fbid, fbCat, alt, deviceStore);
+      }
+      throw err;
+    }
+  }
+  async _registerOnce(fbid, fbCat, appId, deviceStore) {
+    logger.debug("ICDCService", `Starting ICDC registration (app_id=${appId})...`);
     const fetchResp = await this.fetchICDC(fbid, deviceStore.facebookUUID, appId, fbCat);
     if (fetchResp.status !== 200) {
       throw new Error(`ICDC fetch failed with status ${fetchResp.status}`);
@@ -1769,7 +1783,7 @@ var ICDCService = class {
     });
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`HTTP error ${response.status}: ${text}`);
+      throw new Error(`HTTP error ${response.status} (${endpoint}): ${text}`);
     }
     return response.json();
   }
@@ -5413,7 +5427,7 @@ var ClientController = class {
       const cookieStr2 = appState2.map((c) => `${c.key}=${c.value}`).join("; ");
       this.icdcService.setCookies(cookieStr2);
       logger.info("ClientController", "Registering new device via ICDC...");
-      const waDeviceId = await this.icdcService.register(userId, fbCat, "2220391788200892", ds);
+      const waDeviceId = await this.icdcService.register(userId, fbCat, "256002347743983", ds);
       ds.jidDevice = waDeviceId;
       ds.jidUser = userId;
       ds.saveToFile();
