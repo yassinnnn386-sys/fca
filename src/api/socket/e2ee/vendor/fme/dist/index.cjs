@@ -1693,63 +1693,29 @@ var ICDCService = class {
   }
   async _registerOnce(fbid, fbCat, appId, deviceStore) {
     logger.debug("ICDCService", `Starting ICDC registration (app_id=${appId})...`);
-    const fetchResp = await this.fetchICDC(fbid, deviceStore.facebookUUID, appId, fbCat);
-    if (fetchResp.status !== 200) {
-      throw new Error(`ICDC fetch failed with status ${fetchResp.status}`);
-    }
-    const deviceIdentities = fetchResp.device_identities.map(
-      (id) => Buffer.from(id, "base64")
-    );
-    const ownIdentityPub = deviceStore.getIdentityPublicKey();
-    let ownIdentityIndex = deviceIdentities.findIndex(
-      (id) => Buffer.compare(id, ownIdentityPub) === 0
-    );
-    let nextSeq = fetchResp.icdc_seq;
-    if (ownIdentityIndex === -1) {
-      logger.debug("ICDCService", "Own identity not found in list, adding...");
-      ownIdentityIndex = deviceIdentities.length;
-      deviceIdentities.push(Buffer.from(ownIdentityPub));
-      nextSeq++;
-    } else {
-      logger.debug("ICDCService", `Own identity found at index ${ownIdentityIndex}`);
-    }
-    const icdcTs = Math.floor(Date.now() / 1e3);
-    const unsignedList = encodeICDCIdentityList({
-      seq: nextSeq,
-      timestamp: icdcTs,
-      devices: deviceIdentities,
-      signingDeviceIndex: ownIdentityIndex
-    });
-    const privKey = import_libsignal_client.PrivateKey.deserialize(Buffer.from(deviceStore.getIdentityPrivateKey()));
-    const signature = Buffer.from(privKey.sign(unsignedList));
-    const signedList = encodeSignedICDCIdentityList({
-      details: unsignedList,
-      signature
-    });
-    const identitiesHash = this.calculateIdentitiesHash(deviceIdentities);
+    // Newer flow: register endpoint accepts device key material directly.
+    // fb_icdc_fetch + signed identity list is no longer required (and now 404s).
     const form = new URLSearchParams();
     form.set("fbid", fbid);
     form.set("fb_cat", fbCat);
     form.set("app_id", appId);
     form.set("device_id", deviceStore.facebookUUID);
+
     const regIdBuf = Buffer.alloc(4);
     regIdBuf.writeUInt32BE(deviceStore.registrationId);
     form.set("e_regid", regIdBuf.toString("base64"));
+
     form.set("e_keytype", Buffer.from([5]).toString("base64"));
-    form.set("e_ident", ownIdentityPub.toString("base64"));
+    form.set("e_ident", deviceStore.getIdentityPublicKey().toString("base64"));
+
     const skeyIdBuf = Buffer.alloc(4);
     skeyIdBuf.writeUInt32BE(deviceStore.signedPreKeyId);
     form.set("e_skey_id", skeyIdBuf.subarray(1).toString("base64"));
+
     form.set("e_skey_val", deviceStore.getSignedPreKeyPublicKey().toString("base64"));
     form.set("e_skey_sig", deviceStore.signedPreKeySig.toString("base64"));
-    form.set("icdc_list", signedList.toString("base64"));
-    form.set("icdc_ts", icdcTs.toString());
-    form.set("icdc_seq", nextSeq.toString());
-    form.set("ihash", identitiesHash.toString("base64"));
-    const registerResp = await this.post(
-      "fb_register_v2",
-      form
-    );
+
+    const registerResp = await this.post("fb_register_v2", form);
     if (registerResp.status !== 200) {
       throw new Error(`ICDC register failed with status ${registerResp.status}`);
     }
@@ -1765,27 +1731,35 @@ var ICDCService = class {
     return this.post("fb_icdc_fetch", form);
   }
   async post(endpoint, body) {
-    const url = `${this.baseUrl}/${endpoint}`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "User-Agent": this.userAgent,
-        "Origin": this.origin,
-        "Referer": this.referer,
-        "Cookie": this.cookies,
-        "Sec-Fetch-Dest": "empty",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Site": "cross-site"
-      },
-      body: body.toString()
-    });
-    if (!response.ok) {
+    const urls = [
+      `${this.baseUrl}/${endpoint}`,
+      `https://www.facebook.com/reg-e2ee/v2/${endpoint}`,
+      `https://www.messenger.com/reg-e2ee/v2/${endpoint}`
+    ];
+    let lastErr;
+    for (const url of urls) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "Accept-Language": "en-US,en;q=0.9",
+          "User-Agent": this.userAgent,
+          "Origin": this.origin,
+          "Referer": this.referer,
+          "Cookie": this.cookies,
+          "Sec-Fetch-Dest": "empty",
+          "Sec-Fetch-Mode": "cors",
+          "Sec-Fetch-Site": "same-origin"
+        },
+        body: body.toString()
+      });
+      if (response.ok) return response.json();
       const text = await response.text();
-      throw new Error(`HTTP error ${response.status} (${endpoint}): ${text}`);
+      lastErr = new Error(`HTTP error ${response.status} (${endpoint} @ ${url}): ${text}`);
+      logger.warn("ICDCService", `ICDC endpoint attempt failed: ${lastErr.message}`);
+      if (response.status !== 404) throw lastErr;
     }
-    return response.json();
+    throw lastErr || new Error(`ICDC request failed (${endpoint})`);
   }
   calculateIdentitiesHash(identities) {
     const sorted = [...identities].sort(Buffer.compare);
